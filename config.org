@@ -591,6 +591,195 @@ path the new root of the generated path."
            (toggle-input-method))))
 #+end_src
 
+** tsort-tab
+#+begin_src emacs-lisp :tangle "autoload/tsort-tab.el"
+;;; tsort-tab.el --- A sort-tab like buffer switcher for tab-bar-mode -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Albert Zhou
+
+;; Author: Albert Zhou <albertzhou.net>
+;; Keywords: convenience, frames, tabs
+;; Version: 1.0
+
+;;; Commentary:
+;; 提供一个类似于 sort-tab 的标签栏实现，基于原生的 tab-bar-mode。
+;; 特点：当前 Buffer 置顶、频率排序、逐个标签动态压缩以防止换行、1像素分割线。
+
+;;; Code:
+
+(require 'tab-bar)
+(require 'cl-lib)
+
+(defgroup tsort-tab nil
+  "高度自定义的、带频率排序和防换行逻辑的标签栏。"
+  :group 'convenience
+  :prefix "tsort-tab-")
+
+;; ==================== 1. 用户自定义变量 (defcustom) ====================
+
+(defcustom tsort-tab-max-width 20
+  "非激活标签的最大显示宽度（字符数）。"
+  :type 'integer
+  :group 'tsort-tab)
+
+(defcustom tsort-tab-min-width 4
+  "非激活标签的最小压缩宽度（字符数）。"
+  :type 'integer
+  :group 'tsort-tab)
+
+(defcustom tsort-tab-max-buffer-count 15
+  "标签栏中最多显示的标签数量。"
+  :type 'integer
+  :group 'tsort-tab)
+
+(defcustom tsort-tab-hide-buffer-functions
+  '(tsort-tab-default-hide-p)
+  "用于判断是否隐藏 Buffer 的函数列表。"
+  :type '(repeat function)
+  :group 'tsort-tab)
+
+;; ==================== 2. Faces 定义 ====================
+
+(defface tsort-tab-current-face
+  '((((background light)) :background "#d5c9c0" :foreground "#282828" :bold t)
+    (t :background "#504945" :foreground "#fbf1c7" :bold t))
+  "激活标签的样式。"
+  :group 'tsort-tab)
+
+(defface tsort-tab-other-face
+  '((((background light)) :foreground "#665c54" :bold nil)
+    (t :foreground "#bdae93" :bold nil))
+  "非激活标签的样式。"
+  :group 'tsort-tab)
+
+(defface tsort-tab-border-face
+  '((((background light)) :foreground "#bdae93")
+    (t :foreground "#665c54"))
+  "1像素垂直分割线的颜色。"
+  :group 'tsort-tab)
+
+;; ==================== 3. 核心内部变量 ====================
+
+(defvar-local tsort-tab--buffer-freq 0
+  "Buffer 使用频率的局部记录。")
+
+(defvar tsort-tab--last-displayed-buffer nil
+  "聚焦守卫：存储上次显示的 Buffer。")
+
+;; ==================== 4. 过滤与隐藏逻辑 ====================
+
+(defun tsort-tab-default-hide-p (buf)
+  "默认的隐藏规则。"
+  (let ((name (buffer-name buf)))
+    (or (string-prefix-p " " name)
+        (string-prefix-p "*" name)
+        (with-current-buffer buf
+          (derived-mode-p 'dired-mode 'magit-mode 'help-mode)))))
+
+(defun tsort-tab--should-hide-p (buf)
+  "遍历所有隐藏函数判断 BUF 是否应该被隐藏。"
+  (cl-some (lambda (func) (funcall func buf))
+           tsort-tab-hide-buffer-functions))
+
+;; ==================== 5. 排序与渲染算法 ====================
+
+(defun tsort-tab-get-buffer-list ()
+  "过滤并按照频率排序 Buffer 列表。"
+  (let* ((active-buf (if (minibufferp) (window-buffer (minibuffer-selected-window)) (current-buffer)))
+         (bufs (cl-remove-if
+                (lambda (buf)
+                  (and (not (eq buf active-buf))
+                       (tsort-tab--should-hide-p buf)))
+                (buffer-list))))
+    (sort (seq-take bufs tsort-tab-max-buffer-count)
+          (lambda (a b) (> (buffer-local-value 'tsort-tab--buffer-freq a)
+                           (buffer-local-value 'tsort-tab--buffer-freq b))))))
+
+;; 核心修复：添加 &optional _frame 参数
+(defun tsort-tab-make-tabs (&optional _frame)
+  "构造标签列表：实现置顶、逐个压缩、单点缩写的算法。"
+  (let* ((active-buf (if (minibufferp) (window-buffer (minibuffer-selected-window)) (current-buffer)))
+         (active-name (buffer-name active-buf))
+         (sorted-other (cl-remove active-buf (tsort-tab-get-buffer-list)))
+         (safe-w (- (frame-width) 8))
+         (active-w (+ (length active-name) 2))
+         (inactive-items (mapcar (lambda (b)
+                                   (cons b (min tsort-tab-max-width (length (buffer-name b)))))
+                                 sorted-other))
+         (calc-total (lambda (items)
+                       (+ active-w (cl-loop for (_ . w) in items sum (+ w 2)))))
+         (total-w (funcall calc-total inactive-items)))
+
+    (let ((idx (1- (length inactive-items))))
+      (while (and (> total-w safe-w) (>= idx 0))
+        (let ((item (nth idx inactive-items)))
+          (setcdr item tsort-tab-min-width)
+          (setq total-w (funcall calc-total inactive-items))
+          (setq idx (1- idx)))))
+
+    (while (and (> total-w safe-w) inactive-items)
+      (setq inactive-items (butlast inactive-items))
+      (setq total-w (funcall calc-total inactive-items)))
+
+    (cons
+     `(tab (name . ,(propertize (format " %s " active-name) 'face 'tsort-tab-current-face))
+           (current-p . t)
+           (binding . (lambda () (interactive) (switch-to-buffer ,active-buf))))
+     (mapcar (lambda (item)
+               (let* ((buf (car item))
+                      (limit (max 1 (cdr item)))
+                      (full-name (buffer-name buf))
+                      (len (length full-name))
+                      (display-name (if (> len limit)
+                                        (concat (substring full-name 0 (max 0 (1- limit))) ".")
+                                      full-name))
+                      (padded-name (format (format " %%-%ds " limit) display-name)))
+                 `(tab (name . ,(propertize padded-name 'face 'tsort-tab-other-face))
+                       (current-p . nil)
+                       (binding . (lambda () (interactive) (switch-to-buffer ,buf))))))
+             inactive-items))))
+
+;; ==================== 6. 钩子与样式应用 ====================
+
+(defun tsort-tab-apply-theme ()
+  (let ((base-bg (face-background 'default)))
+    (set-face-attribute 'tab-bar nil :background base-bg :box nil)
+    (set-face-attribute 'tab-bar-tab nil :inherit 'tsort-tab-current-face :box nil)
+    (set-face-attribute 'tab-bar-tab-inactive nil :inherit 'tsort-tab-other-face :background base-bg :box nil)
+    (setq tab-bar-separator
+          (propertize " " 'display `(space :width (1))
+                          'face `(:background ,(face-foreground 'tsort-tab-border-face))))))
+
+(defun tsort-tab-smart-refresh-h ()
+  (let ((current (if (minibufferp) (window-buffer (minibuffer-selected-window)) (current-buffer))))
+    (unless (eq current tsort-tab--last-displayed-buffer)
+      (setq tsort-tab--last-displayed-buffer current)
+      (force-mode-line-update))))
+
+;; ==================== 7. Minor Mode 定义 ====================
+
+;;;###autoload
+(define-minor-mode tsort-tab-mode
+  "基于原生 tab-bar-mode 的频率排序标签栏插件。"
+  :global t
+  :group 'tsort-tab
+  (if tsort-tab-mode
+      (progn
+        (setq tab-bar-new-button-show nil
+              tab-bar-close-button-show nil)
+        (setq tab-bar-tabs-function #'tsort-tab-make-tabs)
+        (tsort-tab-apply-theme)
+        (add-hook 'buffer-list-update-hook #'tsort-tab-smart-refresh-h)
+        (add-hook 'window-configuration-change-hook #'force-mode-line-update)
+        (tab-bar-mode 1))
+    (remove-hook 'buffer-list-update-hook #'tsort-tab-smart-refresh-h)
+    (remove-hook 'window-configuration-change-hook #'force-mode-line-update)
+    (setq tab-bar-tabs-function #'tab-bar-tabs-make)
+    (setq tsort-tab--last-displayed-buffer nil)
+    (tab-bar-mode -1)))
+
+(provide 'tsort-tab)
+#+end_src
 * 基础配置
 创建语法绑定可以稍微加速一个配置文件运行
 #+begin_src emacs-lisp :comments no
