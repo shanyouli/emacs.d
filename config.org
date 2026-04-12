@@ -1897,11 +1897,11 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 不运用第三方包，仅运用自己编写的库和 doom 基本包
 - 在 Unicode 与 英文之间自动插入中文
 #+begin_src emacs-lisp
-(add-hook! doom-first-buffer-hook #'global-my-auto-space-mode)
-(add-hook! insert-translate-name-active-hook
+(add-hook! doom-first-buffer #'global-my-auto-space-mode)
+(add-hook! insert-translate-name-active
   (when (bound-and-true-p global-my-auto-space-mode)
     (my-auto-space-mode -1)))
-(add-hook! insert-translated-name-inactive-hook
+(add-hook! insert-translated-name-inactive
            (when (bound-and-true-p global-my-auto-space-mode)
              (my-auto-space-mode +1)))
 #+end_src
@@ -2139,18 +2139,19 @@ matches case insensitively."
 #+end_src
 - 根据输入法是否启用设置不同的光标配色
 #+begin_src emacs-lisp
-(add-hook! doom-load-theme-hook #'my-refresh-cursor-color-cache)
+(add-hook! doom-load-theme #'my-refresh-cursor-color-cache)
 ;; 2. 输入法状态切换钩子
 (add-hook 'input-method-activate-hook   (lambda () (my-apply-cursor-style t)))
 (add-hook 'input-method-deactivate-hook (lambda () (my-apply-cursor-style nil)))
 
 (after! evil
   ;; 插入模式退出时根据输入法状态恢复颜色
-  (add-hook! evil-insert-state-exit-hook (my-apply-cursor-style current-input-method))
+  (add-hook! evil-insert-state-exit (my-apply-cursor-style current-input-method))
   ;; 插入模式进入时关闭输入法 (如果需要)
-  ;; (add-hook! evil-insert-state-entry-hook (when current-input-method (deactivate-input-method)))
+  ;; (add-hook! evil-insert-state-entry (when current-input-method (deactivate-input-method)))
   ;; 状态切换时(如切到 Emacs State) 重新校验颜色
-  (add-hook! evil-state-transition-hook (my-apply-cursor-style current-input-method)))
+  ;; (add-hook! evil-state-transition (my-apply-cursor-style current-input-method))
+  )
 #+end_src
 *** rimel
 一款基于 liberime 的包，比 emacs-rime 更轻量的中文输入法[fn:5], 更多讨论[[https://emacs-china.org/t/liberime-emacs-rime/31225][emacs-china rimel 发布]]
@@ -3567,7 +3568,7 @@ webkit, PDFKit, Quick look PreviewView
      :inherit 'mode-line-buffer-id
       )))
 ;; https://emacs-china.org/t/psearch-patch/23593
-(add-hook! emacs-startup-hook
+(add-hook! emacs-startup
   (when (fboundp 'doom/delete-frame-with-prompt)
     (psearch-patch doom/delete-frame-with-prompt
       (psearch-replace '`(when ,_ ,body) '`,body))))
