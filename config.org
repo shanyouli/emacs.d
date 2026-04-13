@@ -46,7 +46,6 @@ descendant, GNU Emacs, continues actively as of 2020.
 (defadvice! my-remove-environment-value-a (&rest _)
   :before #'doom-load-envvars-file
   (delete "EMACSLOADPATH=" process-environment))
-
 ;; Determine if there is an available lang-ts-mode
 (defun my-use-ts-mode-p (lang)
   (let ((mode (intern (format "%s-ts-mode" (symbol-name lang)))))
@@ -2087,7 +2086,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 - 在 Unicode 与 英文之间自动插入中文
 #+begin_src emacs-lisp
 (add-hook! doom-first-buffer #'global-my-auto-space-mode)
-(add-hook! insert-translate-name-active
+(add-hook! insert-translated-name-active
   (when (bound-and-true-p global-my-auto-space-mode)
     (my-auto-space-mode -1)))
 (add-hook! insert-translated-name-inactive
@@ -3756,12 +3755,8 @@ webkit, PDFKit, Quick look PreviewView
      ;; :foreground "lawn green"
      :inherit 'mode-line-buffer-id
       )))
-;; https://emacs-china.org/t/psearch-patch/23593
-(add-hook! emacs-startup
-  (when (fboundp 'doom/delete-frame-with-prompt)
-    (psearch-patch doom/delete-frame-with-prompt
-      (psearch-replace '`(when ,_ ,body) '`,body))))
 #+end_src
+
 * 编程语言配置
 ** 公共配置
 *** grip
