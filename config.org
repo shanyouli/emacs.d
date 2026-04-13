@@ -781,7 +781,10 @@ he needs to exist"
   (let ((buf (current-buffer)))
     (when (memq buf tsort-tab-visible-buffers)
       (setq tsort-tab-visible-buffers (delq buf tsort-tab-visible-buffers))
-      (tsort-tab--reorder-visible-list))))
+      (tsort-tab--reorder-visible-list))
+     (if (fboundp 'tab-bar--update-tab-bar-lines)
+         (tab-bar--update-tab-bar-lines)
+       (force-mode-line-update t))))
 
 
 ;; ==================== 3. 标签生成逻辑 ====================
@@ -4804,7 +4807,7 @@ org 自带的 todo,done,引用块美化
 #+end_src
 ligatures 配置,
 #+begin_src emacs-lisp :noweb-ref none :tangle "yes"
-(cl-callf +ligatures-extra-symbols
+(cl-callf append +ligatures-extra-symbols
           (list :list_property "::" :em_dash "-"))
 (when (modulep! :lang org)
   (defadvice! +org-init-appearance-h--no-ligatures-a ()
