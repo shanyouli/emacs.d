@@ -595,12 +595,13 @@ path the new root of the generated path."
 ;;; tsort-tab.el --- A sort-tab like buffer switcher for tab-bar-mode -*- lexical-binding: t; -*-
 
 ;; Version: 1.7
-
-;； 1.7： 修复激活标签在 switch 时不会自动切换
+;; 1.8: 修复使用 magit 会导致 emacs 无法正常操作的错误
+;; 1.7： 修复激活标签在 switch 时不会自动切换
 ;; 1.6 版本实现了我的基本诉求
 
 (require 'tab-bar)
 (require 'cl-lib)
+(require 'seq)
 
 (defgroup tsort-tab nil
   "高度自定义的、带频率排序和防换行逻辑的标签栏。"
@@ -632,7 +633,7 @@ he needs to exist"
 
 (defcustom tsort-tab-count-freq-idle-time 5
   "Add used frequency after being idle for this much secs."
-  :type 'string :group 'tsort-tab)
+  :type 'integer :group 'tsort-tab)
 
 ;; ==================== 2. Faces 定义 ====================
 
@@ -763,10 +764,11 @@ he needs to exist"
 
 (defun tsort-tab--sync-buffers-h ()
   "维护 visible-buffers 的核心钩子。"
-  (let* ((current (current-buffer))
+  (let* ((current (if (minibufferp)
+                         (window-buffer (minibuffer-selected-window))
+                      (current-buffer)))
          (prev tsort-tab--last-displayed-buffer)
-         (visible (not (or (tsort-tab-buffer-need-hide-p current)
-                           (minibufferp)))))
+         (visible (not (tsort-tab-buffer-need-hide-p current))))
     (when (not (eq current prev))
       ;; ---------- 状态更新（只在切换时）----------
       (setq tsort-tab--last-displayed-buffer current)
@@ -779,10 +781,9 @@ he needs to exist"
 
         (unless (memq current tsort-tab-visible-buffers)
           (setq tsort-tab-visible-buffers
-                (append tsort-tab-visible-buffers (list current))))
-
+                (append tsort-tab-visible-buffers (list current)))))
         ;; 切换才 reorder（符合你的逻辑）
-        (tsort-tab--reorder-visible-list))))
+      (tsort-tab--reorder-visible-list)))
 
 (defun tsort-tab--on-kill-buffer-h ()
   "Buffer 被杀掉时的清理逻辑。"
