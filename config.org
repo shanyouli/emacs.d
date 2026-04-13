@@ -1306,7 +1306,7 @@ tasks."
               window-combination-resize t ; 从其它窗口获取新窗口大小
               x-stretch-cursor t) ; 光标拉伸到字形宽度
 
-(setq! undo-limit 104857600         ; 重置撤销限制到 100 MiB
+(setopt undo-limit 104857600         ; 重置撤销限制到 100 MiB
        auto-save-default t          ; 没有人喜欢丢失工作，我也是如此
        truncate-string-ellipsis "…" ; Unicode 省略号相比 ascii 更好
                                     ; 同时节省 /宝贵的/ 空间
@@ -1584,7 +1584,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
   (map! :leader  :desc "nerd" "in" #'nerd-icons-insert)
   (defadvice! +my-set-ligatures-a (&rest _)
     :before #'set-ligatures!
-    (appendq! +ligatures-extra-symbols
+    (cl-callf append +ligatures-extra-symbols
               (list :arrow_left (nerd-icons-mdicon "nf-md-arrow_left")
                     :arrow_right (nerd-icons-mdicon "nf-md-arrow_right")
                     :arrow_lr (nerd-icons-mdicon "nf-md-arrow_left_right")
@@ -2098,7 +2098,7 @@ sort-tab 现在存在缺陷
 
 #+begin_src emacs-lisp :tangle cli.el :comments no
 ;;; cli.el -*- lexical-binding: t; -*-
-(setq! org-confirm-babel-evaluate nil)
+(setopt org-confirm-babel-evaluate nil)
 (advice-add 'org-babel-execute-src-block
             :around #'(lambda (orig-fn &rest args)
                         (quiet! (apply orig-fn args))))
@@ -2106,7 +2106,7 @@ sort-tab 现在存在缺陷
 ** eros
 emacs 使用 C-x C-e 执行代码时，内联效果
 #+begin_src emacs-lisp
-(setq! eros-eval-result-prefix "==>") ; default =>
+(setopt eros-eval-result-prefix "==>") ; default =>
 #+end_src
 ** rainbow-mode
 显示 "#232323" 对应的色彩
@@ -2655,7 +2655,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
   ;; (defadvice! ++javascript-init-lsp-or-tide-maybe-h ()
   ;;   :override #'+javascript-init-lsp-or-tide-maybe-h
   ;;   nil)
-  (cl-pushnew '(lua-ts-mode . "sumneko") lsp-bridge-single-lang-server-mode-list :test #'string=)
+  (cl-pushnew '(lua-ts-mode . "sumneko") lsp-bridge-single-lang-server-mode-list :test #'equal)
 
   (set-popup-rule! "^\\*lsp-bridge-ref\\*" :size 0.25 :vslot -4 :select t :quit t :ttl 0)
 
@@ -2692,7 +2692,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
       (lsp-bridge-restart-process))))
 #+end_src
 
-**** eglot 配置
+*** eglot 配置
 - 安装
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! eglot-booster :recipe (:host github :repo "jdtsmith/eglot-booster"))
@@ -2731,7 +2731,7 @@ VTerm 的安装相对麻烦一些，需要编译一些依赖。当然对于 Unix
 (use-package! vterm
   :commands (my/vterm-toggle)
   :init
-  (setq! vterm-module-cmake-args "-DUSE_SYSTEM_LIBVTERM=yes")
+  (setopt vterm-module-cmake-args "-DUSE_SYSTEM_LIBVTERM=yes")
   (map! :nvie "s-0" #'my/vterm-toggle)
   :config
   (map! :map vterm-mode-map "C-\\" 'toggle-input-method)
@@ -4466,7 +4466,7 @@ Protesilaos 写了一篇 [[https://protesilaos.com/codelog/2021-01-26-git-diff-h
 #+end_example
 ** 基本配置
 #+begin_src emacs-lisp
-(setq! org-use-property-inheritance t         ; it's convenient to have properties inherited
+(setopt org-use-property-inheritance t         ; it's convenient to have properties inherited
        ;; org-export-in-background t             ; run export processes in external emacs process
        org-catch-invisible-edits 'smart       ; try not to accidently do weird stuff in invisible regions
        org-export-with-sub-superscripts '{}   ; don't treat lone _ / ^ as sub/superscripts, require _{} / ^{}
@@ -4498,7 +4498,7 @@ Protesilaos 写了一篇 [[https://protesilaos.com/codelog/2021-01-26-git-diff-h
 ;; org-roam-capture show Warn Zombie snippet
 (set-file-template! 'org-mode :ignore t)
 
-(setq! org-id-locations-file (expand-file-name ".org-id-locations" doom-cache-dir))
+(setopt org-id-locations-file (expand-file-name ".org-id-locations" doom-cache-dir))
 #+end_src
 我不喜欢编写​=org-mode=​时，自动化换行
 #+begin_src emacs-lisp
@@ -4642,7 +4642,7 @@ org link 快捷方法
 #+end_src
 设置标题行之间总是空格;列表之间根据情况自动加空格
 #+begin_src emacs-lisp
-(setq! org-blank-before-new-entry '((heading . t) (plain-list-item . auto)))
+(setopt org-blank-before-new-entry '((heading . t) (plain-list-item . auto)))
 #+end_src
 设置
 org 自带的 todo,done,引用块美化
@@ -4786,7 +4786,7 @@ org 自带的 todo,done,引用块美化
 **** 符号配置
 用来更改于折叠项目的字符
 #+begin_src emacs-lisp
-(setq! org-elispsis " ▾ "
+(setopt org-elispsis " ▾ "
        org-hide-leading-stars t
        org-priority-highest ?A
        org-priority-lowest ?E)
@@ -4800,11 +4800,11 @@ org 自带的 todo,done,引用块美化
   :hook (org-agenda-mode . org-fancy-priorities-mode)
   :config
   (custom-set-variables '(org-lowest-priority ?E))
-  (setq! org-fancy-priorities-list '("⚡" "↑" "↓" "☕" "❓")))
+  (setopt org-fancy-priorities-list '("⚡" "↑" "↓" "☕" "❓")))
 #+end_src
 ligatures 配置,
 #+begin_src emacs-lisp :noweb-ref none :tangle "yes"
-(appendq! +ligatures-extra-symbols
+(cl-callf +ligatures-extra-symbols
           (list :list_property "::" :em_dash "-"))
 (when (modulep! :lang org)
   (defadvice! +org-init-appearance-h--no-ligatures-a ()
