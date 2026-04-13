@@ -664,6 +664,8 @@ he needs to exist"
 (defvar tsort-tab--orig-face-stats nil)
 
 (defvar tsort-tab-visible-buffers nil "持久化维护的可见 Buffer 列表。")
+(defvar tsort-tab--last-displayed-buffer nil "统一追踪当前活跃的 Buffer。")
+(defvar tsort-tab--dirty t "数据或焦点状态变更标志。")
 
 ;; buffer 排序相关
 (defun tsort-tab--freq-scale ()
@@ -671,7 +673,8 @@ he needs to exist"
   (/ 1.0 tsort-tab-count-freq-idle-time))
 
 (defun tsort-tab--on-buffer-enter ()
-  (setq tsort-tab--last-enter-time (float-time)))
+  (unless (minibufferp)
+    (setq tsort-tab--last-enter-time (float-time))))
 
 (defun tsort-tab--on-buffer-leave (buf)
   (when (and buf (buffer-live-p buf))
@@ -730,7 +733,9 @@ he needs to exist"
 
 (defun tsort-tab-default-hide-p (buf)
   (let ((name (buffer-name buf)))
-    (or (string-prefix-p " " name) (string-prefix-p "*" name)
+    (or (string-prefix-p " " name)
+        (string-prefix-p "*" name)
+        (string= "► Doom" name)
         (with-current-buffer buf (derived-mode-p 'dired-mode 'magit-mode 'help-mode)))))
 
 (defun tsort-tab--should-hide-p (buf)
@@ -745,7 +750,9 @@ he needs to exist"
         (cl-stable-sort tsort-tab-visible-buffers
                         (lambda (a b)
                           (> (tsort-tab-buffer-freq a)
-                             (tsort-tab-buffer-freq b))))))
+                             (tsort-tab-buffer-freq b)))))
+  (setq tsort-tab--dirty t))
+
 (defun tsort-tab--sync-buffers-h ()
   "维护 visible-buffers 的核心钩子。"
   (let* ((current (current-buffer))
@@ -787,10 +794,14 @@ he needs to exist"
 
 (defun tsort-tab-make-tabs (&optional _frame)
   "渲染渲染逻辑。"
-  (let* ((active-buf (if (minibufferp) (window-buffer (minibuffer-selected-window)) (current-buffer)))
-         (active-is-hidden (tsort-tab--should-hide-p active-buf))
-         (base-list (tsort-tab-get-buffer-list))
-         (final-list base-list))
+  (let ((active-buf (if (minibufferp)
+                         (window-buffer (minibuffer-selected-window))
+                      (current-buffer))))
+    (if (and (not tsort-tab--dirty) tsort-tab--cache-tabs)
+        tsort-tab--cache-tabs
+      (let* ((active-is-hidden (tsort-tab--should-hide-p active-buf))
+             (base-list (tsort-tab-get-buffer-list))
+             (final-list base-list))
 
     ;; 需求 4：隐藏名单 Buffer 被聚焦时，强制插队到第一位
     (if active-is-hidden
@@ -819,7 +830,8 @@ he needs to exist"
           (setq idx (1- idx))))
 
       ;; 转换格式
-      (mapcar (lambda (item)
+      (setq tsort-tab--cache-tabs
+            (mapcar (lambda (item)
                 (let* ((buf (car item)) (limit (cdr item))
                        (is-curr (eq buf active-buf))
                        (name (buffer-name buf))
@@ -830,7 +842,9 @@ he needs to exist"
                   `(tab (name . ,(propertize fmt-name 'face (if is-curr 'tsort-tab-current-face 'tsort-tab-other-face)))
                         (current-p . ,is-curr)
                         (binding . (lambda () (interactive) (switch-to-buffer ,buf))))))
-              items-w))))
+                    items-w))
+      (setq tsort-tab--dirty nil)
+      tsort-tab--cache-tabs)))))
 
 ;; ==================== 6. 主题切换与 Advice ====================
 
@@ -877,6 +891,7 @@ he needs to exist"
         (tsort-tab--save-original-state)
         (setq tab-bar-new-button-show nil tab-bar-close-button-show nil)
            ;; 初始化
+        (setq tsort-tab--dirty t)
         (setq tsort-tab-visible-buffers
               (cl-remove-if #'tsort-tab--should-hide-p (buffer-list)))
         (setq tsort-tab--last-displayed-buffer (current-buffer))
