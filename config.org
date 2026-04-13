@@ -664,7 +664,8 @@ he needs to exist"
 
 (defvar tsort-tab-visible-buffers nil "持久化维护的可见 Buffer 列表。")
 (defvar tsort-tab--last-displayed-buffer nil "统一追踪当前活跃的 Buffer。")
-(defvar tsort-tab--dirty t "数据或焦点状态变更标志。")
+(defvar tsort-tab--dirty nil "数据或焦点状态变更标志。")
+(defvar tsort-tab--cache-tabs nil)
 
 ;; buffer 排序相关
 (defun tsort-tab--freq-scale ()
@@ -841,6 +842,7 @@ he needs to exist"
           (setq idx (1- idx))))
 
       ;; 转换格式
+      (message "%S" items-w)
       (setq tsort-tab--cache-tabs
             (mapcar (lambda (item)
                 (let* ((buf (car item)) (limit (cdr item))
