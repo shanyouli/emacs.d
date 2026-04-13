@@ -816,7 +816,7 @@ he needs to exist"
              (final-list base-list))
 
     ;; 需求 4：隐藏名单 Buffer 被聚焦时，强制插队到第一位
-    (if active-is-hidden
+    (if (and active-is-hidden (not (tsort-tab-is-magit-buffer-p active-buf)))
         (setq final-list (cons active-buf (cl-remove active-buf base-list)))
       ;; 确保当前普通 Buffer 在显示列表中
       (unless (memq active-buf final-list)
