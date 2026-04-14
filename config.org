@@ -589,12 +589,22 @@ path the new root of the generated path."
            ;; NOT Evil-mode
            (toggle-input-method))))
 #+end_src
-
+- my-project-ignored-p
+#+begin_src emacs-lisp
+;;;###autoload
+(defun my-project-ignored-p (project-root)
+  "Return non-nil if temporary file or a straight package or `/nix/store'."
+  (unless (file-remote-p project-root)
+    (or (file-in-directory-p project-root temporary-file-directory)
+        (file-in-directory-p project-root doom-local-dir)
+        (file-in-directory-p project-root "/nix/store/"))))
+#+end_src
 ** tsort-tab
+目前存在问题，多个拥有标签的 buffer 一起被删除有概率触发 `selected buffer is deleted` 的错误
 #+begin_src emacs-lisp :tangle "autoload/tsort-tab.el"
 ;;; tsort-tab.el --- A sort-tab like buffer switcher for tab-bar-mode -*- lexical-binding: t; -*-
 
-;; Version: 1.7
+;; Version: 1.8
 ;; 1.8: 修复使用 magit 会导致 emacs 无法正常操作的错误
 ;; 1.7： 修复激活标签在 switch 时不会自动切换
 ;; 1.6 版本实现了我的基本诉求
@@ -1499,6 +1509,11 @@ tasks."
 #+end_src
 
 ** 杂项
+#+begin_src emacs-lisp
+(after! projectile
+  (defalias 'doom-project-ignored-p 'my-project-ignored-p))
+
+#+end_src
 *** autoload 对应快捷按键
 #+begin_src emacs-lisp
 (map! "C-M-\\" :desc "indent" #'indent-region-or-buffer
@@ -1522,6 +1537,7 @@ tasks."
        :desc "py" "y" (cmd! (my-open-scratch-workspace "python"))
        :desc "flashes" "f" (cmd! (+find-file-in-project "~/flashes"))))
 #+end_src
+
 * UI
 字体，等主题 ui 配置
 ** 基本配置
