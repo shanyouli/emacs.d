@@ -740,7 +740,8 @@ he needs to exist"
         (derived-mode-p 'magit-process-mode)
         (derived-mode-p 'magit-diff-mode)
         (derived-mode-p 'magit-log-mode)
-        (derived-mode-p 'magit-status-mode))))
+        (derived-mode-p 'magit-status-mode)
+        (string-prefix-p (buffer-name buf) "COMMIT_EDITMSG"))))
 
 (defun tsort-tab-buffer-need-hide-p (buf)
   (let ((name (buffer-name buf)))
@@ -819,11 +820,12 @@ he needs to exist"
              (final-list base-list))
 
     ;; 需求 4：隐藏名单 Buffer 被聚焦时，强制插队到第一位
-    (if (and active-is-hidden (not (tsort-tab-is-magit-buffer-p active-buf)))
-        (setq final-list (cons active-buf (cl-remove active-buf base-list)))
-      ;; 确保当前普通 Buffer 在显示列表中
-      (unless (memq active-buf final-list)
-        (setq final-list (cons active-buf (cl-remove active-buf base-list)))))
+        (if active-is-hidden
+            (unless (tsort-tab-is-magit-buffer-p active-buf)
+              (setq final-list (cons active-buf (cl-remove active-buf base-list))))
+          ;; 确保当前普通 Buffer 在显示列表中
+          (unless (memq active-buf final-list)
+            (setq final-list (cons active-buf (cl-remove active-buf base-list)))))
 
     ;; --- 以下为渲染逻辑 (保持之前的宽度计算和格式化) ---
     (let* ((safe-w (- (frame-width) 8))
@@ -916,7 +918,9 @@ he needs to exist"
   (if tsort-tab-mode
       (progn
         (tsort-tab--save-original-state)
-        (setq tab-bar-new-button-show nil tab-bar-close-button-show nil)
+        (setq tab-bar-new-button-show nil
+              tab-bar-close-button-show nil
+              tab-bar-auto-width nil)
            ;; 初始化
         (setq tsort-tab--dirty t)
         (setq tsort-tab-visible-buffers
