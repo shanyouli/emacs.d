@@ -745,11 +745,10 @@ he needs to exist"
 
 (defun tsort-tab-buffer-need-hide-p (buf)
   (let ((name (buffer-name buf)))
-    (or (string-prefix-p " " name)
-        (string-prefix-p "*" name)
-        (string= "► Doom" name)
+    (or (cl-some (lambda (prefix) (string-prefix-p prefix name))
+                 '(" *" "*" "► Doom"))
+        (eq (aref name 0) ?\s)
         (tsort-tab-is-magit-buffer-p buf)
-        (with-current-buffer buf (derived-mode-p 'dired-mode 'magit-mode 'help-mode))
         (when tsort-tab-hide-buffer-functions
           (funcall tsort-tab-hide-buffer-functions buf)))))
 
