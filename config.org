@@ -637,8 +637,10 @@ he needs to exist"
 
 ;; ==================== 2. Faces 定义 ====================
 
-(defface tsort-tab-current-face '((t nil)) "激活标签样式。" :group 'tsort-tab)
-(defface tsort-tab-other-face '((t nil)) "非激活标签样式。" :group 'tsort-tab)
+(defface tsort-tab-current-face '((t :inherit tab-bar-tab))
+  "激活标签样式。" :group 'tsort-tab)
+(defface tsort-tab-other-face '((t :inherit tab-bar-tab-inactive))
+  "非激活标签样式。" :group 'tsort-tab)
 (defface tsort-tab-border-face '((t nil)) "分割线样式。" :group 'tsort-tab)
 
 ;; ==================== 3. 内部变量与备份仓库 ====================
@@ -843,7 +845,6 @@ he needs to exist"
           (setq idx (1- idx))))
 
       ;; 转换格式
-      (message "%S" items-w)
       (setq tsort-tab--cache-tabs
             (mapcar (lambda (item)
                 (let* ((buf (car item)) (limit (cdr item))
@@ -853,7 +854,7 @@ he needs to exist"
                                  (concat (substring name 0 (max 0 (1- limit))) "…")
                                name))
                        (fmt-name (if is-curr (format "%s%s " tsort-tab-active-prefix disp) (format (format " %%-%ds " limit) disp))))
-                  `(tab (name . ,(propertize fmt-name 'face (if is-curr 'tsort-tab-current-face 'tsort-tab-other-face)))
+                  `(tab (name . ,(propertize fmt-name 'face (if is-curr 'tab-bar-tab 'tab-bar-tab-inactive)))
                         (current-p . ,is-curr)
                         (binding . (lambda () (interactive) (switch-to-buffer ,buf))))))
                     items-w))
@@ -861,29 +862,41 @@ he needs to exist"
       tsort-tab--cache-tabs)))))
 
 ;; ==================== 6. 主题切换与 Advice ====================
-
-(defun tsort-tab--get-face-prop (face prop fallback-face)
-  (let ((val (face-attribute face prop nil t)))
-    (if (or (not val) (eq val 'unspecified)) (face-attribute fallback-face prop nil t) val)))
+(defun tsort-tab--sync-properties (source-face target-face)
+  "将用户在 SOURCE-FACE 中定义的有效属性同步到 TARGET-FACE。"
+  (let ((attrs '(:foreground :background :weight :slant :underline :box :inherit)))
+    (dolist (attr attrs)
+      (let ((val (face-attribute source-face attr nil t)))
+        ;; 只有用户设置了非 unspecified 的值，才同步
+        (unless (or (not val) (eq val 'unspecified))
+          (set-face-attribute target-face nil attr val))))))
 
 (defun tsort-tab-apply-theme (&rest _)
-  "应用配色。Advice 会传入额外参数，用 &rest _ 忽略。"
+  "智能适配主题，同时保留用户自定义。"
   (when tsort-tab-mode
-    (let* ((base-bg (face-background 'default))
-           (curr-bg (tsort-tab--get-face-prop 'tsort-tab-current-face :background 'tab-bar-tab))
-           (curr-fg (tsort-tab--get-face-prop 'tsort-tab-current-face :foreground 'tab-bar-tab))
-           (in-fg   (tsort-tab--get-face-prop 'tsort-tab-other-face :foreground 'tab-bar-tab-inactive))
-           (sep-fg  (let ((user-sep (face-attribute 'tsort-tab-border-face :foreground nil t)))
-                      (if (or (not user-sep) (eq user-sep 'unspecified))
-                          (face-attribute 'shadow :foreground nil t)
-                        user-sep))))
-      (when (or (not curr-bg) (eq curr-bg 'unspecified))
-        (setq curr-bg (face-attribute 'secondary-selection :background nil t)))
+    ;; 1. 重置原生 face
+    (let ((base-bg (face-background 'default)))
+      (set-face-attribute 'tab-bar nil :background base-bg)
+      (set-face-attribute 'tab-bar-tab nil :weight 'bold)
+      (set-face-attribute 'tab-bar-tab-inactive nil)
 
-      (set-face-attribute 'tab-bar nil :background base-bg :box nil)
-      (set-face-attribute 'tsort-tab-current-face nil :background curr-bg :foreground curr-fg :bold t :box nil)
-      (set-face-attribute 'tsort-tab-other-face nil :background base-bg :foreground in-fg :bold nil :box nil)
-      (setq tab-bar-separator (propertize "|" 'display `(space :width (1)) 'face `(:background ,sep-fg))))))
+      ;; 同步 tsort-tab-*-face
+      (tsort-tab--sync-properties 'tsort-tab-current-face 'tab-bar-tab)
+      (tsort-tab--sync-properties 'tsort-tab-other-face 'tab-bar-tab-inactive)
+;; 3. 兜底逻辑：如果同步完发现激活标签还是没颜色（导致看不清），给个高亮
+    (let ((bar-bg (face-background 'tab-bar))
+          (curr-bg (face-attribute 'tab-bar-tab :background nil t)))
+      (when (or (not curr-bg) (eq curr-bg 'unspecified) (equal bar-bg curr-bg))
+        (set-face-attribute 'tab-bar-tab nil
+                            :background (face-attribute 'secondary-selection :background nil t)
+                            :foreground (face-attribute 'secondary-selection :foreground nil t))))
+    (let ((sep-color (face-attribute 'tsort-tab-border-face :foreground nil t)))
+        (setq tab-bar-separator
+              (propertize "|" 'display `(space :width (1))
+                          'face `(:background ,(if (or (not sep-color) (eq sep-color 'unspecified))
+                                                   (face-attribute 'shadow :foreground nil t)
+                                                 sep-color)))))
+    (force-mode-line-update t))))
 
 ;; ==================== 7. Mode 定义与钩子管理 ====================
 
