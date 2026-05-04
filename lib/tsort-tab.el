@@ -89,7 +89,6 @@
 (require 'tab-bar)
 (require 'cl-lib)
 (require 'seq)
-(require 'project)
 
 (defgroup tsort-tab nil
   "Frequency-sorted tab-bar manager."
@@ -135,6 +134,15 @@ Each function receives a buffer as argument and should return non-nil to hide."
   "Maximum stay duration (in seconds) used for frequency calculation."
   :type 'integer)
 
+(defcustom tsort-tab-kill-include-unmanaged-non-hidden-buffers nil
+  "Whether kill commands should include unmanaged non-hidden buffers.
+When non-nil, `tsort-tab-kill-other-buffers',
+`tsort-tab-kill-non-project-buffers', and
+`tsort-tab-kill-project-buffers' also evaluate buffers that are not in
+`tsort-tab-visible-buffers' but whose names do not start with a space.
+`tsort-tab-kill-same-extension-buffers' is intentionally excluded."
+  :type 'boolean)
+
 (defface tsort-tab-border-face '((t nil))
   "Face used for the tab-bar separator."
   :group 'tsort-tab)
@@ -143,6 +151,10 @@ Each function receives a buffer as argument and should return non-nil to hide."
 
 (defvar tsort-tab-visible-buffers nil
   "Master list of visible buffers, sorted by frequency.")
+(defvar tsort-tab-mode-map
+  (let ((km (make-sparse-keymap)))
+    km)
+  "Keymap to use in tsort-tab mode.")
 
 (defvar tsort-tab--idle-reward-timer nil)
 
@@ -262,6 +274,41 @@ Each function receives a buffer as argument and should return non-nil to hide."
                               tsort-tab-hide-buffer-functions))))
             (setq tsort-tab--hide-p-cache (cons name hide))
             hide))))))
+
+(defun tsort-tab--non-hidden-buffer-p (buf)
+  "Return non-nil when BUF name does not start with a space."
+  (and (buffer-live-p buf)
+       (let ((name (buffer-name buf)))
+         (and (stringp name)
+              (> (length name) 0)
+              (not (eq (aref name 0) ?\s))))))
+
+(defun tsort-tab--extra-non-hidden-buffers ()
+  "Return non-hidden buffers not managed by `tsort-tab-visible-buffers'."
+  (cl-remove-if
+   (lambda (b)
+     (or (memq b tsort-tab-visible-buffers)
+         (not (tsort-tab--non-hidden-buffer-p b))))
+   (buffer-list)))
+
+(defun tsort-tab--kill-scope-buffers ()
+  "Return buffers to be evaluated by kill commands."
+  (if tsort-tab-kill-include-unmanaged-non-hidden-buffers
+      (delete-dups
+       (append (copy-sequence tsort-tab-visible-buffers)
+               (tsort-tab--extra-non-hidden-buffers)))
+    (copy-sequence tsort-tab-visible-buffers)))
+
+(defun tsort-tab--buffer-in-project-root-p (buf root)
+  "Return non-nil when BUF's `default-directory' is under ROOT."
+  (tsort-tab-with-buffer buf
+    (let ((dir default-directory))
+      (and (stringp dir)
+           (condition-case nil
+               (file-in-directory-p
+                (file-truename (expand-file-name dir))
+                root)
+             (error nil))))))
 
 ;;; --- Core Logic ---
 
@@ -586,8 +633,9 @@ Uses stable reordering: only move forward if frequency is strictly higher."
 (define-minor-mode tsort-tab-mode
   "Highly optimized, frequency-sorted tab-bar manager."
   :global t
-  :group
-  'tsort-tab
+  :group 'tsort-tab
+  :require 'tsort-tab
+  :keymap tsort-tab-mode-map
   (if tsort-tab-mode
       (tsort-tab--turn-on)
     (tsort-tab--turn-off)))
@@ -623,8 +671,10 @@ Uses stable reordering: only move forward if frequency is strictly higher."
 (defun tsort-tab-kill-other-buffers ()
   "Kill all visible buffers except the current one."
   (interactive)
-  (let ((targets
-         (delq (current-buffer) (copy-sequence tsort-tab-visible-buffers))))
+  (let* ((curr (current-buffer))
+         (targets
+          (cl-remove-if (lambda (b) (eq b curr))
+                        (tsort-tab--kill-scope-buffers))))
     (dolist (b targets)
       (kill-buffer b))
     (message "Killed %d other buffers" (length targets))))
@@ -650,25 +700,49 @@ Uses stable reordering: only move forward if frequency is strictly higher."
   "Kill all visible buffers that don't belong to the current project."
   (interactive)
   (if-let ((pr (project-current)))
-      (let* ((pbufs (project-buffers pr))
+      (let* ((root
+              (file-name-as-directory
+               (file-truename (expand-file-name (project-root pr)))))
+             (curr (current-buffer))
+             (scope (tsort-tab--kill-scope-buffers))
              (targets
               (cl-remove-if
-               (lambda (b) (memq b pbufs)) tsort-tab-visible-buffers)))
+               (lambda (b)
+                 (or (eq b curr)
+                     (tsort-tab--buffer-in-project-root-p b root)))
+               scope)))
         (dolist (b targets)
           (kill-buffer b))
         (message "Killed %d non-project buffers" (length targets)))
-    (message "No active project")))
+    (tsort-tab-kill-other-buffers)))
 
 ;;;###autoload
 (defun tsort-tab-kill-project-buffers ()
   "Kill all buffers in the current project."
   (interactive)
   (if-let ((pr (project-current)))
-      (let ((targets (project-buffers pr)))
+      (let* ((root
+              (file-name-as-directory
+               (file-truename (expand-file-name (project-root pr)))))
+             (targets
+              (cl-remove-if-not
+               (lambda (b) (tsort-tab--buffer-in-project-root-p b root))
+               (tsort-tab--kill-scope-buffers))))
         (dolist (b targets)
           (kill-buffer b))
-        (message "Killed project: %s" (project-root pr)))
+        (message "Killed %d project buffers: %s"
+                 (length targets)
+                 (project-root pr)))
     (kill-buffer (current-buffer))))
+
+;;;###autoload
+(defun tsort-tab-kill-unmanaged-non-hidden-buffers ()
+  "Kill non-hidden buffers not managed by `tsort-tab-visible-buffers'."
+  (interactive)
+  (let ((targets (tsort-tab--extra-non-hidden-buffers)))
+    (dolist (b targets)
+      (kill-buffer b))
+    (message "Killed %d unmanaged non-hidden buffers" (length targets))))
 
 (provide 'tsort-tab)
 ;;; tsort-tab.el ends here

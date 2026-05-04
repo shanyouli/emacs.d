@@ -957,39 +957,6 @@ tasks."
   (let ((roam-agenda-files (delete-dups (my/org-roam-list-notes-by-tag "roam-agenda"))))
     (cl-union orig-val roam-agenda-files :test #'equal)))
 #+end_src
-** lib 包的函数
-*** lib 配置加载函数
-#+begin_src emacs-lisp
-(defmacro lib-load (f &rest functions)
-  "Autoload FUNCTIONS the functions from lib/xx.el"
-  (let ((first-element (car-safe functions))
-        (p (my-path-join doom-user-dir "lib" (concat f ".el"))))
-    (when (listp first-element) (setq functions (eval first-element)))
-    (when (file-exists-p p)
-      `(progn
-         ,@(mapcar (lambda (function) `(autoload ',function ,p nil t)) `,functions)))))
-#+end_src
-使用方法
-#+begin_src emacs-lisp :tangle "no"
-(lib-load "auto-space" my-auto-space-mode my-is-chinese-character global-my-auto-space-mode)
-#+end_src
-*** 懒加载相关库
-添加路径到 load-path
-#+begin_src emacs-lisp
-(add-load-path! "lib")
-#+end_src
-- initframe
-#+begin_src emacs-lisp
-(lib-load "initframe" initframe-init-default-frame initframe-open-client-frame)
-#+end_src
-- init-scratch
-#+begin_src emacs-lisp
-(lib-load "scratch" my-open-scratch-workspace my-scratch-set-language-config)
-#+end_src
-- auto-space
-#+begin_src emacs-lisp
-(lib-load "auto-space" my-auto-space-mode my-is-chinese-character global-my-auto-space-mode)
-#+end_src
 ** 设置一些常用的默认值
 #+begin_src emacs-lisp
 (setq-default delete-by-moving-to-trash t ; 文件删除到回收站
