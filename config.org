@@ -218,6 +218,7 @@ pdf               ; pdf enhancements
 ;;terraform         ; infrastructure as code
 ;;tmux              ; an API for interacting with tmux
 ;;upload            ; map local to remote projects via ssh/ftp
+llm
 #+end_src
 - OS ::
 #+name: doom-os
@@ -258,7 +259,7 @@ emacs-lisp        ; drown in parentheses
 ;;idris             ; a language you can depend on
 ;; json              ; At least it ain't XML
 ;;(java +lsp)       ; the poster child for carpal tunnel syndrome
-(javascript +lsp)        ; all(hope(abandon(ye(who(enter(here))))))
+(javascript +lsp +tree-sitter)        ; all(hope(abandon(ye(who(enter(here))))))
 ;;julia             ; a better, faster MATLAB
 ;;kotlin            ; a better, slicker Java(Script)
 ;;latex             ; writing papers in Emacs has never been so fun
@@ -266,8 +267,8 @@ emacs-lisp        ; drown in parentheses
 ;;ledger            ; be audit you can be
 (markdown +tree-sitter) ; writing docs for people to ignore
 ;;nim               ; python + lisp at the speed of c
-;; (nix +lsp)          ; I hereby declare "nix geht mehr!"
-nix
+;; (nix +lsp +tree-sitter)          ; I hereby declare "nix geht mehr!"
+(nix +tree-sitter)
 ;;ocaml             ; an objective camel
 (org +hugo +dragndrop +pretty)           ;organize your plain life in plain text
 ;;php               ; perl's insecure younger brother
@@ -290,7 +291,7 @@ nix
 ;;terra             ; Earth and Moon in alignment for performance.
 web               ; the tubes
 yaml              ; JSON, but readable
-zig               ; C, but simpler
+(zig +tree-sitter)               ; C, but simpler
 #+end_src
 ** everything in Emacs
 - 邮件 :: 我不会在 EMacs 中使用邮件🙃
@@ -604,6 +605,55 @@ path the new root of the generated path."
     (or (file-in-directory-p project-root temporary-file-directory)
         (file-in-directory-p project-root doom-local-dir)
         (file-in-directory-p project-root "/nix/store/"))))
+#+end_src
+* cli.el 使用
+:PROPERTIES:
+:header-args:emacs-lisp: :tangle cli.el :comments no
+:END:
+cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创建新的 bin/doom 子命令，或对现有命令进行“重新配置”，以更好地适应你的个人工作流
+#+begin_src emacs-lisp
+;;; cli.el -*- lexical-binding: t; -*-
+#+end_src
+** 允许 CLI 运行 org-babel 程序
+在 Org 中有时会写一点代码，[[https://orgmode.org/worg/org-contrib/babel][Org-Babel]] 就是各个语言在 Org-mode 中的巴别塔。大家都
+可以通过它来直接运行。
+
+但是在配置文件也会有一些代码，如果在 CLI 中执行 =doom sync= 之类的操作，大量的
+代码块输出会直接污染输出。这不能忍！
+
+好在 DOOM 提供了每次运行 CLI 前读取 =$DOOMDIR/cli.el= 的特性，我们可以不再手动
+确认是否运行某个代码块 (~org-confirm-babel-evaluate~)，并且用
+~org-babel-execute-src-block~ 来沉默这些代码块，避免污染输出。
+
+#+begin_src emacs-lisp
+(setopt org-confirm-babel-evaluate nil)
+(advice-add 'org-babel-execute-src-block
+            :around #'(lambda (orig-fn &rest args)
+                        (quiet! (apply orig-fn args))))
+#+end_src
+** 生成 doom-user-dir 下 lib 的 autoload
+利用 doom-profile-generators 的特性为 当前路径下的 lib 目录下危文件中含有 ~;;;###autoload~ 生成 autoload 内容，实现懒加载
+#+begin_src emacs-lisp
+(defun my-profile--user-loaddefs-lib ()
+  `((defun my--startup-user-loaddefs-lib ()
+      (let ((load-in-progress t))
+        ,@(doom-autoloads--scan
+           (append (doom-glob doom-user-dir "lib/*.el")
+                   (cl-loop for dir
+                            in (append (doom-module-load-path)
+                                       (list doom-user-dir))
+                            if (doom-glob dir "autoload.el") collect (car it)
+                            if (doom-glob dir "autoload/*.el") append it)
+                   (mapcan #'doom-glob doom-autoloads-files))
+           nil)))))
+
+(let* ((target (expand-file-name "lib/profiles.el" doom-core-dir))
+       (fn nil))
+  (setq fn (lambda (load-file)
+             (when (string-equal (file-truename load-file) target)
+               (push '("100-custom.auto.el" my-profile--user-loaddefs-lib my--startup-user-loaddefs-lib)
+                     doom-profile-generators))))
+  (add-hook 'after-load-functions fn))
 #+end_src
 * 基础配置
 创建语法绑定可以稍微加速一个配置文件运行
@@ -1639,24 +1689,6 @@ Macos 上借助系统自带的进行主题切换
 #+begin_src emacs-lisp
 (setq-default initial-scratch-message nil)
 #+end_src
-** 允许 CLI 运行 org-babel 程序
-在 Org 中有时会写一点代码，[[https://orgmode.org/worg/org-contrib/babel][Org-Babel]] 就是各个语言在 Org-mode 中的巴别塔。大家都
-可以通过它来直接运行。
-
-但是在配置文件也会有一些代码，如果在 CLI 中执行 =doom sync= 之类的操作，大量的
-代码块输出会直接污染输出。这不能忍！
-
-好在 DOOM 提供了每次运行 CLI 前读取 =$DOOMDIR/cli.el= 的特性，我们可以不再手动
-确认是否运行某个代码块 (~org-confirm-babel-evaluate~)，并且用
-~org-babel-execute-src-block~ 来沉默这些代码块，避免污染输出。
-
-#+begin_src emacs-lisp :tangle cli.el :comments no
-;;; cli.el -*- lexical-binding: t; -*-
-(setopt org-confirm-babel-evaluate nil)
-(advice-add 'org-babel-execute-src-block
-            :around #'(lambda (orig-fn &rest args)
-                        (quiet! (apply orig-fn args))))
-#+end_src
 ** eros
 emacs 使用 C-x C-e 执行代码时，内联效果
 #+begin_src emacs-lisp
@@ -2039,7 +2071,8 @@ matches case insensitively."
 一款基于 liberime 的包，比 emacs-rime 更轻量的中文输入法[fn:6], 更多讨论[[https://emacs-china.org/t/liberime-emacs-rime/31225][emacs-china rimel 发布]]
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! liberime :built-in 'prefer)
-(package! rimel :recipe (:host github :repo "jixiuf/rimel") :pin "9335691b23687d6dec602c82e32500c446dbb749")
+;; (package! rimel :recipe (:host github :repo "jixiuf/rimel") :pin "9335691b23687d6dec602c82e32500c446dbb749")
+(package! rimel :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
 (use-package! rimel
@@ -3365,7 +3398,7 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
 #+end_src
 *** empv
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! empv :recipe (:host github :repo "isamert/empv.el"))
+;; (package! empv :recipe (:host github :repo "isamert/empv.el"))
 #+end_src
 
 ** atomic-chrome
