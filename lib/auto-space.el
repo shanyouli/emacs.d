@@ -3,17 +3,28 @@
 ;; 可以使用零宽字符, "\u200B"
 (defvar my-space-char " " "默认空格格式，")
 
+(defcustom my-auto-space-inhibit-major-modes '(vterm-mode term-mode eat-mode)
+  "禁用 `my-auto-space-mode' 的 major mode 列表。"
+  :type '(repeat symbol))
+
+(defun my-auto-space-inhibited-p ()
+  "判断当前上下文是否应禁用自动插入空格。"
+  (or (minibufferp)
+      (bound-and-true-p isearch-mode)
+      (apply #'derived-mode-p my-auto-space-inhibit-major-modes)))
+
 (defun my-add-space-between-chinese-and-english ()
   "在中英文之间自动添加空格。"
-  (let ((current-char (char-before))
-        (prev-char (char-before (1- (point)))))
-    (when (and current-char prev-char
-               (or (and (my-is-chinese-character prev-char) (my-is-halfwidth-character current-char))
-                   (and (my-is-halfwidth-character prev-char) (my-is-chinese-character current-char)))
-               (not (eq prev-char ?\s))) ; 检查前一个字符不是空格
-      (save-excursion
-        (goto-char (1- (point)))
-        (insert my-space-char)))))
+  (unless (my-auto-space-inhibited-p)
+    (let ((current-char (char-before))
+          (prev-char (char-before (1- (point)))))
+      (when (and current-char prev-char
+                 (or (and (my-is-chinese-character prev-char) (my-is-halfwidth-character current-char))
+                     (and (my-is-halfwidth-character prev-char) (my-is-chinese-character current-char)))
+                 (not (eq prev-char ?\s))) ; 检查前一个字符不是空格
+        (save-excursion
+          (goto-char (1- (point)))
+          (insert my-space-char))))))
 
 (defun my-is-chinese-character (char)
   "判断字符是否为中文字符。"
