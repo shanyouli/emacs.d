@@ -2444,6 +2444,7 @@ CLOSED: [2023-05-24 Wed 12:24]
 #+end_src
 #+begin_src emacs-lisp
 (use-package! calibredb
+  :defer t
   :config
   (setq calibredb-root-dir "~/Documents/mybook"
         calibredb-db-dir (expand-file-name "metadata.db" calibredb-root-dir)
@@ -2958,20 +2959,6 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 #+end_src
 ** evil
 emacs 中模拟 vim 按键风格的神器
-**** evil-pinyin
-使用 pinyin 首字母进行搜索，用法使用冒号：开启
-#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
-(package! evil-pinyin)
-#+end_src
-之前在安装过程中出现问题，不再使用。
-#+begin_src emacs-lisp :tangle "yes"
-(use-package! evil-pinyin
-  :after evil
-  :when (modulep! :editor evil +everywhere)
-  :config
-  (setq-default evil-pinyin-with-search-rule 'always)
- (global-evil-pinyin-mode +1))
-#+end_src
 **** evil-escape
 Use JK as a shortcut button for <ESC>
 #+begin_src emacs-lisp

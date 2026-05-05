@@ -46,7 +46,7 @@
     (remove-hook 'post-self-insert-hook 'my-add-space-between-chinese-and-english t)))
 
 ;; 定义全局的 minor mode
-;;;autoload
+;;;###autoload
 (define-globalized-minor-mode global-my-auto-space-mode
   my-auto-space-mode ; 参数 A: 对应的局部模式变量名
   (lambda () (my-auto-space-mode +1)) ;启动局部模式时调用的函数
