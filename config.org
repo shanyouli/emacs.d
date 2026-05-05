@@ -606,6 +606,103 @@ path the new root of the generated path."
         (file-in-directory-p project-root doom-local-dir)
         (file-in-directory-p project-root "/nix/store/"))))
 #+end_src
+- lsp 切换
+#+begin_src emacs-lisp
+(defcustom my/lsp-default-backend 'eglot
+  "默认 LSP 后端，可选 'eglot 或 'lsp-mode。"
+  :type '(choice (const eglot) (const lsp-mode)))
+
+(defun my/lsp--eglot-active-p ()
+  (and (fboundp 'eglot-current-server)
+       (ignore-errors (eglot-current-server))))
+
+(defun my/lsp--lsp-mode-active-p ()
+  (and (bound-and-true-p lsp-mode)
+       (fboundp 'lsp-workspaces)
+       (ignore-errors (lsp-workspaces))))
+
+(defun my/lsp--current-backend ()
+  (cond
+   ((bound-and-true-p lsp-bridge-mode) 'lsp-bridge)
+   ((my/lsp--eglot-active-p) 'eglot)
+   ((my/lsp--lsp-mode-active-p) 'lsp-mode)
+   (t nil)))
+
+(defun my/lsp--backend-available (backend)
+  "返回 (cons OK REASON)."
+  (pcase backend
+    ('lsp-bridge
+     (if (fboundp 'lsp-bridge-mode)
+         (cons t nil)
+       (cons nil "lsp-bridge-mode 不可用（未安装或未加载）")))
+    ('eglot
+     (if (fboundp 'eglot-ensure)
+         (cons t nil)
+       (cons nil "eglot 不可用（未启用 :tools lsp +eglot）")))
+    ('lsp-mode
+     (if (fboundp 'lsp-deferred)
+         (cons t nil)
+       (cons nil "lsp-mode 不可用（未启用 lsp-mode）")))
+    (_ (cons nil (format "未知后端: %s" backend)))))
+
+(defun my/lsp--stop-all-backends ()
+  (when (bound-and-true-p lsp-bridge-mode)
+    (ignore-errors (lsp-bridge-mode -1)))
+  (when (my/lsp--eglot-active-p)
+    (ignore-errors (eglot-shutdown (eglot-current-server))))
+  (when (my/lsp--lsp-mode-active-p)
+    (ignore-errors (lsp-disconnect))))
+
+(defun my/lsp--start-backend (backend)
+  (pcase backend
+    ('lsp-bridge (lsp-bridge-mode +1))
+    ('eglot      (eglot-ensure))
+    ('lsp-mode   (lsp-deferred))
+    (_ (user-error "未知后端: %s" backend))))
+
+(defun my/lsp--switch-backend (target)
+  "安全切换：不可用或启动失败时保持原后端，并给出原因。"
+  (let* ((current (my/lsp--current-backend))
+         (avail   (my/lsp--backend-available target)))
+    (cond
+     ((eq current target)
+      (message "当前已是 %s，不做更改" target))
+     ((not (car avail))
+      (message "保持 %s：%s" (or current 'none) (cdr avail)))
+     (t
+      (condition-case err
+          (progn
+            (my/lsp--stop-all-backends)
+            (my/lsp--start-backend target)
+            (message "已切换到 %s" target))
+        (error
+         ;; 启动失败则回滚
+         (ignore-errors
+           (my/lsp--stop-all-backends)
+           (when current (my/lsp--start-backend current)))
+         (message "切换失败，保持 %s：%s" (or current 'none) (error-message-string err))))))))
+
+;;;###autoload
+(defun my/lsp-switch-to-bridge ()
+  "从其他 LSP 切到 lsp-bridge；不可用则保持原状态并说明原因。"
+  (interactive)
+  (my/lsp--switch-backend 'lsp-bridge))
+
+;;;###autoload
+(defun my/lsp-switch-interactive ()
+  "交互切换后端。
+若选择 lsp-mode 且与默认后端一致，则不做更改。"
+  (interactive)
+  (let* ((choice (intern (completing-read
+                          "切换 LSP 后端: "
+                          '("default" "lsp-bridge" "eglot" "lsp-mode")
+                          nil t nil nil "default")))
+         (target (if (eq choice 'default) my/lsp-default-backend choice)))
+    (if (and (eq choice 'lsp-mode) (eq my/lsp-default-backend 'lsp-mode))
+        (message "lsp-mode 与默认后端一致，不做更改")
+      (my/lsp--switch-backend target))))
+
+#+end_src
 * cli.el 使用
 :PROPERTIES:
 :header-args:emacs-lisp: :tangle cli.el :comments no
@@ -2214,7 +2311,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
 (use-package! lsp-bridge
   ;; :hook (doom-first-buffer-hook . enable-lsp-bridge-for-modes)
   ;; :init (require 'acm) ;; Fix acm-silent is a void function error
-  :defer 1
+  :commands (my/lsp-use-bridge my/lsp-switch-backend)
   :config
   ;; (setq lsp-bridge-enable-log nil)
   ;; (setq lsp-bridge-enable-diagnostics nil)
@@ -2257,7 +2354,12 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
               (fset 'lsp-bridge-mode #'ignore)
               (apply fn args))
           (fset 'lsp-bridge-mode original-lsp-bridge-mode)))))
-
+  (defadvice! lsp-bridge--disable-a (&rest _)
+    :after #'lsp-bridge--disable
+    (cond ((modulep! :completion corfu)
+                     (corfu-mode +1))
+                    ((modulep! :completion company)
+                     (company-mode +1))))
   (add-hook 'lsp-bridge-mode-hook
             (lambda ()
               (cond ((modulep! :completion corfu)
@@ -3868,9 +3970,8 @@ macos 中自动化的一门脚本语言
 #+begin_src emacs-lisp
 (after! sh-script
   (add-hook! sh-mode :depth 100
-             (message (format "%S" (bound-and-true-p org-src--from-org-mode)))
-             (lsp-bridge-mode +1)
-    ))
+             ;; (message (format "%S" (bound-and-true-p org-src--from-org-mode)))
+             (lsp!)))
 #+end_src
 ** nushell
 #+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
