@@ -43,6 +43,7 @@
 (require 'json)
 (require 'cl-lib)
 (require 'let-alist)
+(require 'transient nil t)
 (eval-when-compile
   (require 'subr-x))
 
@@ -77,7 +78,7 @@
   "MPV binary path."
   :type 'string
   :group 'empv)
-(defcustom empv-mpv-args `("--no-video" "--no-terminal" "--idle" ,(concat "--input-ipc-server=" empv-socket-file))
+(defcustom empv-mpv-args `("--vid=no" "--no-terminal" "--idle" ,(concat "--input-ipc-server=" empv-socket-file))
   "Args used while starting mpv.
 This should contain --input-ipc-server=`empv-socket-file', also
 --idle is recommended for keeping your state."
@@ -292,74 +293,56 @@ Available columns are: id, title, artist, album, filename, duration, track."
                   (const :tag "Track" track)))
   :group 'empv)
 (defcustom empv-playlist-header-items
-  '(state shuffle playlist-loop single-loop progress total-duration volume scan-progress actions)
+  '(status progress total-duration volume scan-progress)
   "Header fields shown in `*empv-playlist*' summary line.
 
 When this is nil, use tabulated-list-mode default header line."
   :type '(choice
           (const :tag "Use tabulated-list default header" nil)
           (repeat
-           (choice (const :tag "Playback state" state)
-                   (const :tag "Shuffle state" shuffle)
-                   (const :tag "Playlist loop state" playlist-loop)
-                   (const :tag "Single loop state" single-loop)
+           (choice (const :tag "Playback status" status)
                    (const :tag "Current progress" progress)
                    (const :tag "Total playlist duration" total-duration)
                    (const :tag "Volume" volume)
                    (const :tag "Known duration ratio" known-duration)
-                   (const :tag "Metadata scan progress" scan-progress)
-                   (const :tag "Action hint" actions))))
+                   (const :tag "Metadata scan progress" scan-progress))))
   :group 'empv)
 (defcustom empv-playlist-header-prefixes
-  '((state . "State")
-    (shuffle . "Shuffle")
-    (playlist-loop . "Playlist loop")
-    (single-loop . "Single loop")
+  '((status . ("Play" "Pause" "Stop"))
     (progress . "Progress")
     (total-duration . "Total")
-    (volume . "Volume")
+    (volume . ("Volu" "Mute"))
     (known-duration . "Known duration")
-    (scan-progress . "Scan")
-    (actions . "Keys"))
+    (scan-progress . "Scan"))
   "Prefix labels used in playlist header summary."
-  :type '(alist :key-type (choice (const state)
-                                  (const shuffle)
-                                  (const playlist-loop)
-                                  (const single-loop)
+  :type '(alist :key-type (choice (const status)
                                   (const progress)
                                   (const total-duration)
                                   (const volume)
                                   (const known-duration)
-                                  (const scan-progress)
-                                  (const actions))
-                :value-type (string :tag "Prefix"))
+                                  (const scan-progress))
+                :value-type (choice (string :tag "Fixed prefix")
+                                    (list :tag "Play/Pause/Stop prefix"
+                                          (string :tag "Play")
+                                          (string :tag "Pause")
+                                          (string :tag "Stop"))
+                                    (list :tag "Normal/Mute prefix"
+                                          (string :tag "Normal")
+                                          (string :tag "Mute"))))
   :group 'empv)
-(defcustom empv-playlist-header-actions-text "/ filter  m mark  u unmark  x delete  P play/pause  R random"
-  "Action hint text shown by the playlist header `actions' item."
-  :type 'string
-  :group 'empv)
-(defcustom empv-playlist-header-state-labels
-  '((playing . "Playing")
-    (paused . "Paused")
-    (buffering . "Buffering")
-    (stopped . "Stopped"))
-  "Display labels for player states in playlist header."
-  :type '(alist :key-type (choice (const playing)
-                                  (const paused)
-                                  (const buffering)
-                                  (const stopped))
+
+(defcustom empv-playlist-header-playback-mode-labels
+  '((normal . "N")
+    (shuffle . "R")
+    (single-loop . "S")
+    (playlist-loop . "P"))
+  "Display labels for basic playback mode flags in playlist header.
+Combined modes are built dynamically from these base labels."
+  :type '(alist :key-type (choice (const normal)
+                                  (const shuffle)
+                                  (const single-loop)
+                                  (const playlist-loop))
                 :value-type (string :tag "Label"))
-  :group 'empv)
-(defcustom empv-playlist-header-boolean-labels
-  '((shuffle . ("On" . "Off"))
-    (playlist-loop . ("On" . "Off"))
-    (single-loop . ("On" . "Off")))
-  "On/off labels for boolean statuses in playlist header."
-  :type '(alist :key-type (choice (const shuffle)
-                                  (const playlist-loop)
-                                  (const single-loop))
-                :value-type (cons (string :tag "On label")
-                                  (string :tag "Off label")))
   :group 'empv)
 (defcustom empv-playlist-current-line-face 'empv-playlist-current-face
   "Face used to highlight currently playing row in `*empv-playlist*'."
@@ -397,6 +380,11 @@ Set to nil or <= 0 to disable this safeguard."
 (defcustom empv-playlist-runtime-refresh-large-threshold 1000
   "Playlist size threshold considered as large for runtime refresh."
   :type 'integer
+  :group 'empv)
+(defcustom empv-playlist-row-refresh-enabled t
+  "Whether runtime updates should try in-place row refresh first.
+When nil, runtime updates always fallback to deferred full refresh."
+  :type 'boolean
   :group 'empv)
 (defcustom empv-playlist-ffprobe-max-workers 1
   "Maximum concurrent ffprobe workers for playlist metadata fetch."
@@ -446,16 +434,28 @@ Also see #6 for extra information.")
   (make-symbol "empv-playlist-sort-cache-miss")
   "Sentinel for missing value in playlist sort cache.")
 (defconst empv-playlist--header-item-keys
-  '(state shuffle playlist-loop single-loop progress total-duration volume known-duration scan-progress actions)
+  '(status progress total-duration volume known-duration scan-progress)
   "All known header item keys for `empv-playlist-header-items'.")
 (defconst empv-playlist--column-specs
-  '((id "ID" 6) (title "Title" 28) (artist "Artist" 22)
-    (album "Album" 22) (filename "Filename" 28)
-    (duration "Duration" 10) (track "Track" 8))
+  '((id "ID" 6 :getter (lambda (info) (alist-get 'id info)))
+    (title "Title" 28 :getter (lambda (info) (alist-get 'title info)))
+    (artist "Artist" 22 :getter (lambda (info) (alist-get 'artist info)))
+    (album "Album" 22 :getter (lambda (info) (alist-get 'album info)))
+    (filename "Filename" 28 :getter (lambda (info) (alist-get 'filename info)))
+    (duration "Duration" 10 :getter (lambda (info) (alist-get 'duration info)) :formatter empv-playlist--format-duration)
+    (track "Track" 8 :getter (lambda (info) (alist-get 'track info)) :formatter empv-playlist--format-track))
   "Column specifications used by `empv-playlist-mode'.")
 
 
 ;;;; Variables
+
+(defvar empv--core-observers
+  '((metadata . empv--handle-metadata-change)
+    (chapter-metadata . empv--handle-metadata-change)
+    (pause . empv--set-player-state)
+    (paused-for-cache . empv--set-player-state)
+    (playlist-count . empv--set-player-state))
+  "Alist of core mpv properties to observe on startup.")
 
 (defvar empv-playlist--duration-summary-cache nil
   "Cached duration summary as (KNOWN-SECONDS . KNOWN-COUNT).")
@@ -469,9 +469,23 @@ Also see #6 for extra information.")
 
 (defvar empv-playlist--fetch-total 0
   "Total number of ffprobe jobs scheduled in the current refresh.")
+(defvar empv-playlist--fetch-progress-last-header-update 0.0
+  "Unix timestamp of last header refresh triggered by fetch progress.")
 
 (defvar empv-playlist-random-mode nil
   "Non-nil means `empv-playlist-next' picks a random next item.")
+
+(defvar empv--video-one-shot-source-pos nil
+  "Playlist position where one-shot video mode was enabled.
+When playback moves away from this position, video mode is disabled automatically.")
+
+(defvar empv--video-one-shot-source-path nil
+  "Source media path used by one-shot video mode.")
+
+(defvar empv--video-one-shot-recovering nil
+  "Non-nil while one-shot video mode is restarting mpv and resuming session.")
+(defvar empv--video-one-shot-force-vid-auto-once nil
+  "Non-nil means force one more `vid=auto' when next file is loaded.")
 
 (defvar empv-playlist--ffprobe-workers nil
   "Active ffprobe worker processes.")
@@ -492,6 +506,8 @@ Also see #6 for extra information.")
 
 (defvar empv-playlist--runtime-observed-properties nil
   "Playlist runtime properties currently observed from mpv.")
+(defvar empv-playlist--runtime-observer-callbacks (make-hash-table :test 'eq)
+  "Cached runtime observer callbacks keyed by observed property symbol.")
 
 (defvar empv-playlist--runtime-pending-updates nil
   "Pending runtime observe updates as an alist of (PROPERTY . VALUE).")
@@ -516,64 +532,66 @@ If available, chapter info is also included.")
   "Current media player state.
 It's in one of these states: \\='paused, \\='playing, \\='caching or
 \\='stopped.")
+
+;;;###autoload
+(defconst empv--global-bindings
+  '(("o" . empv-play-or-enqueue)
+    ("f" . empv-play-file)
+    ("d" . empv-play-directory)
+    ("v" . empv-play-video)
+    ("a" . empv-play-audio)
+    ("i" . empv-display-current)
+    ("I" . empv-display-current-compact)
+    ("D" . empv-doctor)
+    ("c" . empv-copy-path)
+    ("8" . empv-toggle-current-loop)
+    ("e" . empv-toggle-event-display)
+    ("t" . empv-toggle)
+    ("_" . empv-toggle-video)
+    ("[" . empv-playback-speed-down)
+    ("]" . empv-playback-speed-up)
+    ("x" . empv-chapter-select)
+    ("(" . empv-chapter-prev)
+    (")" . empv-chapter-next)
+    ("9" . empv-volume-down)
+    ("0" . empv-volume-up)
+    ("p" . empv-playlist-select)
+    ("P" . empv-playlist-view)
+    ("s" . empv-playlist-shuffle)
+    ("r" . empv-playlist-toggle-random-mode)
+    ("C" . empv-playlist-clear)
+    ("n" . empv-playlist-next)
+    ("N" . empv-playlist-prev)
+    ("L" . empv-playlist-load-from-file)
+    ("q" . empv-exit))
+  "Global key bindings exposed by `empv-map'.")
+
+(defconst empv--global-repeat-commands
+  '(empv-playback-speed-up
+    empv-playback-speed-down
+    empv-volume-up
+    empv-volume-down
+    empv-playlist-next
+    empv-playlist-prev)
+  "Commands using `empv-map' as repeat map.")
+
+;;;###autoload
+(defun empv--make-keymap (bindings)
+  "Create a sparse keymap from BINDINGS."
+  (let ((map (make-sparse-keymap)))
+    (dolist (binding bindings map)
+      (define-key map (kbd (car binding)) (cdr binding)))))
+
 ;;;###autoload
 (defvar empv-map
-  (let ((map (make-sparse-keymap)))
-    ;; Play/pause etc.
-    (define-key map "o" 'empv-play-or-enqueue)
-    (define-key map "f" 'empv-play-file)
-    (define-key map "d" 'empv-play-directory)
-    (define-key map "v" 'empv-play-video)
-    (define-key map "a" 'empv-play-audio)
-
-    ;; Utility
-    (define-key map "i" 'empv-display-current)
-    (define-key map "I" 'empv-display-current-compact)
-    (define-key map "D" 'empv-doctor)
-    (define-key map "c" 'empv-copy-path)
-
-    ;; Toggling
-    (define-key map "8" 'empv-toggle-current-loop)
-    (define-key map "e" 'empv-toggle-event-display)
-
-    ;; Video
-    (define-key map "t" 'empv-toggle)
-    (define-key map "_" 'empv-toggle-video)
-
-    ;; Speed
-    (define-key map "[" 'empv-playback-speed-down)
-    (define-key map "]" 'empv-playback-speed-up)
-    (put 'empv-playback-speed-up 'repeat-map 'empv-map)
-    (put 'empv-playback-speed-down 'repeat-map 'empv-map)
-
-    ;; Chapters
-    (define-key map "x" 'empv-chapter-select)
-    (define-key map "(" 'empv-chapter-prev)
-    (define-key map ")" 'empv-chapter-next)
-
-    ;; Volume
-    (define-key map "9" 'empv-volume-down)
-    (define-key map "0" 'empv-volume-up)
-    (put 'empv-volume-up 'repeat-map 'empv-map)
-    (put 'empv-volume-down 'repeat-map 'empv-map)
-
-    ;; Playlist
-    (define-key map "p" 'empv-playlist-select)
-    (define-key map "P" 'empv-playlist-view)
-    (define-key map "s" 'empv-playlist-shuffle)
-    (define-key map "r" 'empv-playlist-toggle-random-mode)
-    (define-key map "C" 'empv-playlist-clear)
-    (define-key map "n" 'empv-playlist-next)
-    (define-key map "N" 'empv-playlist-prev)
-    (define-key map "L" 'empv-playlist-load-from-file)
-    (put 'empv-playlist-next 'repeat-map 'empv-map)
-    (put 'empv-playlist-prev 'repeat-map 'empv-map)
-
-    (define-key map "q" 'empv-exit)
-    map)
+  (empv--make-keymap empv--global-bindings)
   "Keymap for commonly used empv functions.
 It is not bound to any key by default.  Some keys are loosely
 modeled after default keys of mpv.")
+
+(dolist (command empv--global-repeat-commands)
+  (put command 'repeat-map 'empv-map))
+
 (defvar empv--media-title-cache
   (make-hash-table :test #'equal)
   "Media title cache.
@@ -601,6 +619,8 @@ items.  See [1] for more information on this.
   "SQLite handle used for ffprobe metadata cache.")
 (defvar empv-playlist--metadata-db-disabled nil
   "Non-nil means sqlite cache is unavailable in current session.")
+(defvar empv-playlist--db-transaction-depth 0
+  "Current nested transaction depth for sqlite metadata operations.")
 (defvar empv--resume-last-state nil
   "Most recently captured session state for resume.")
 (defvar empv--action-selection-default-title "Action"
@@ -670,27 +690,102 @@ the result.
 (defvar empv-playlist--column-index-map (make-hash-table :test 'eq)
   "Map playlist column symbols to their current vector indices.")
 
+(defconst empv-playlist--dispatch-sections
+  '(("Playback"
+     ("SPC" "Toggle pause" empv-playlist-toggle-pause)
+     ("n" "Next track" empv-playlist-next)
+     ("p" "Previous track" empv-playlist-prev)
+     ("RET" "Play at point" empv-playlist-play-at-point)
+     ("l" "Locate current" empv-playlist-jump-to-current)
+     ("r" "Toggle random mode" empv-playlist-toggle-random-mode)
+     ("C" "Toggle single loop" empv-toggle-current-loop)
+     ("R" "Toggle playlist loop" empv-toggle-playlist-loop)
+     ("g" "Refresh playlist view" empv-playlist-refresh))
+    ("Video"
+     ("v" "Play at point as video" empv-playlist-play-at-point-as-video)
+     ("V" "Replay current as video" empv-playlist-current-play-as-video))
+    ("Track Select"
+     ("t" "Select track and play" empv-playlist-select)
+     ("T" "Select track and force video" empv-playlist-select-video))
+    ("Volume"
+     ("9" "Volume down" empv-volume-down)
+     ("0" "Volume up" empv-volume-up)
+     ("=" "Set exact volume" empv-set-volume)
+     ("z" "Toggle mute" empv-toggle-mute))
+    ("Filter & Mark"
+     ("/" "Filter rows" empv-playlist-filter)
+     ("\\" "Clear filter" empv-playlist-clear-filter)
+     ("m" "Mark at point" empv-playlist-mark-at-point)
+     ("u" "Unmark at point" empv-playlist-unmark-at-point)
+     ("U" "Unmark all" empv-playlist-unmark-all))
+    ("Edit"
+     ("d" "Delete at point" empv-playlist-delete-at-point)
+     ("x" "Delete marked" empv-playlist-delete-marked)
+     ("w" "Save playlist to m3u" empv-playlist-save-to-file)
+     ("S" "Sort playlist" empv-playlist-sort-interactive)
+     ("c" "Clear sort" empv-playlist-sort-clear)
+     ("M-<up>" "Move up" empv-playlist-move-up)
+     ("M-<down>" "Move down" empv-playlist-move-down)
+     ("M" "Move to index" empv-playlist-move-to-index))
+    ("Window"
+     ("q" "Quit window" quit-window)))
+  "Sectioned playlist dispatch bindings for playlist keymap and transient.")
+
 (defvar empv-playlist-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") 'empv-playlist-play-at-point)
-    (define-key map (kbd "d") 'empv-playlist-delete-at-point)
-    (define-key map (kbd "x") 'empv-playlist-delete-marked)
-    (define-key map (kbd "g") 'empv-playlist-refresh)
-    (define-key map (kbd "/") 'empv-playlist-filter)
-    (define-key map (kbd "\\") 'empv-playlist-clear-filter)
-    (define-key map (kbd "m") 'empv-playlist-mark-at-point)
-    (define-key map (kbd "u") 'empv-playlist-unmark-at-point)
-    (define-key map (kbd "U") 'empv-playlist-unmark-all)
-    (define-key map (kbd "P") 'empv-playlist-toggle-pause)
-    (define-key map (kbd "R") 'empv-playlist-toggle-random-mode)
-    (define-key map (kbd "s") 'empv-playlist-sort-interactive)
-    (define-key map (kbd "S") 'empv-playlist-sort-clear)
-    (define-key map (kbd "M-<up>") 'empv-playlist-move-up)
-    (define-key map (kbd "M-<down>") 'empv-playlist-move-down)
-    (define-key map (kbd "M") 'empv-playlist-move-to-index)
-    (define-key map (kbd "q") 'quit-window)
-    map)
+  (let ((map (empv--make-keymap '(("P" . empv-playlist-toggle-pause)
+                                  ("?" . empv-dispatch)))))
+    (dolist (section empv-playlist--dispatch-sections map)
+      (dolist (binding (cdr section))
+        (define-key map (kbd (car binding)) (nth 2 binding)))))
   "Keymap for `empv-playlist-mode'.")
+
+(defun empv-dispatch ()
+  "Show a transient-based dispatch menu for `empv-playlist-mode'."
+  (interactive)
+  (unless (featurep 'transient)
+    (user-error "Transient is not available"))
+  (empv-dispatch-transient))
+
+(transient-define-prefix empv-dispatch-transient ()
+  "Main menu for `empv-playlist-mode'."
+  [["Playback"
+    ("SPC" "Toggle pause" empv-playlist-toggle-pause)
+    ("n" "Next track" empv-playlist-next)
+    ("p" "Previous track" empv-playlist-prev)
+    ("RET" "Play at point" empv-playlist-play-at-point)
+    ("l" "Locate current" empv-playlist-jump-to-current)
+    ("r" "Toggle random mode" empv-playlist-toggle-random-mode)
+    ("C" "Toggle single loop" empv-toggle-current-loop)
+    ("R" "Toggle playlist loop" empv-toggle-playlist-loop)
+    ("g" "Refresh playlist view" empv-playlist-refresh)]
+   ["Video"
+    ("v" "Play at point as video" empv-playlist-play-at-point-as-video)
+    ("V" "Replay current as video" empv-playlist-current-play-as-video)]
+   ["Track Select"
+    ("t" "Select track and play" empv-playlist-select)
+    ("T" "Select track and force video" empv-playlist-select-video)]
+   ["Volume"
+    ("9" "Volume down" empv-volume-down)
+    ("0" "Volume up" empv-volume-up)
+    ("=" "Set exact volume" empv-set-volume)
+    ("z" "Toggle mute" empv-toggle-mute)]
+   ["Filter & Mark"
+    ("/" "Filter rows" empv-playlist-filter)
+    ("\\" "Clear filter" empv-playlist-clear-filter)
+    ("m" "Mark at point" empv-playlist-mark-at-point)
+    ("u" "Unmark at point" empv-playlist-unmark-at-point)
+    ("U" "Unmark all" empv-playlist-unmark-all)]
+   ["Edit"
+    ("s" "Sort playlist" empv-playlist-sort-interactive)
+    ("S" "Clear sort" empv-playlist-sort-clear)
+    ("d" "Delete at point" empv-playlist-delete-at-point)
+    ("x" "Delete marked" empv-playlist-delete-marked)
+    ("w" "Save playlist to m3u" empv-playlist-save-to-file)
+    ("M-<up>" "Move up" empv-playlist-move-up)
+    ("M-<down>" "Move down" empv-playlist-move-down)
+    ("M" "Move to index" empv-playlist-move-to-index)]
+   ["Window"
+    ("q" "Quit window" quit-window)]])
 
 ;;;; Macros
 
@@ -716,18 +811,21 @@ CONFIG is (PLACE MAX-TRY-COUNT WAIT-TIME).  FORMS are executed once."
 (cl-defmacro empv--try-until-non-nil (config &rest forms)
   "Run FORMS until PLACE becomes non-nil.
 CONFIG is (PLACE MAX-TRY-COUNT WAIT-TIME).  FORMS are executed in a loop
-until they are non-nil."
+until they are non-nil.
+This macro is now safer and won't block UI for too long."
   (declare (indent 1))
   (let ((max-try-count (gensym "max-try-count-"))
         (wait-time (gensym "wait-time-"))
         (try-count (gensym "try-count-")))
     `(let (,(car config)
-           (,max-try-count (or ,(nth 1 config) 500))
+           (,max-try-count (or ,(nth 1 config) 20)) ; 从 500 降到 20
            (,wait-time (or ,(nth 2 config) 0.01))
            (,try-count 0))
        ,@forms
        (while (and (not ,(car config)) (< ,try-count ,max-try-count))
          (setq ,try-count (1+ ,try-count))
+         ;; Use accept-process-output instead of sleep-for if possible
+         ;; but for network sockets not yet created, we have to wait.
          (sleep-for ,wait-time)
          ,@forms)
        ,(car config))))
@@ -787,17 +885,35 @@ until they are non-nil."
   (declare (indent 1))
   `(let* ((prop-count (length ,props))
           (props-alist (make-hash-table :size prop-count))
-          (finalized-count 0))
+          (finalized-count 0)
+          (timeout-timer nil)
+          (callback-fired nil)
+          (fire-callback
+           (lambda ()
+             (unless callback-fired
+               (setq callback-fired t)
+               (when timeout-timer (cancel-timer timeout-timer))
+               (let-alist (map-into props-alist 'alist)
+                 ,@forms)))))
+     (setq timeout-timer
+           (run-with-timer 2.0 nil (lambda ()
+                                     (empv--dbg "empv--let-properties: timeout reached for props %S" ,props)
+                                     (funcall fire-callback))))
      (seq-do
       (lambda (prop)
-        (empv--send-command
-         (list "get_property" prop)
-         (lambda (result)
-           (map-put! props-alist prop result)
+        (condition-case err
+            (empv--send-command
+             (list "get_property" prop)
+             (lambda (result)
+               (map-put! props-alist prop result)
+               (setq finalized-count (1+ finalized-count))
+               (when (eq finalized-count prop-count)
+                 (funcall fire-callback))))
+          (error
+           (empv--dbg "empv--let-properties: failed to send command for %s: %s" prop (error-message-string err))
            (setq finalized-count (1+ finalized-count))
            (when (eq finalized-count prop-count)
-             (let-alist (map-into props-alist 'alist)
-               ,@forms)))))
+             (funcall fire-callback)))))
       ,props)))
 
 (defmacro empv--with-media-info (&rest body)
@@ -808,13 +924,145 @@ Executes BODY with this context."
        ,@body)))
 
 (defmacro empv--with-video-enabled (&rest forms)
-  `(let* ((empv-mpv-args (seq-filter (lambda (it) (not (equal it "--no-video"))) empv-mpv-args))
-          (result (progn ,@forms)))
-     (empv--cmd
-      'get_property 'video
-      (when (eq it :json-false)
-        (empv-toggle-video)))
+  `(let* ((empv-mpv-args
+           (seq-filter
+            (lambda (it)
+              (and (not (equal it "--no-video"))
+                   (not (equal it "--vid=no"))))
+            empv-mpv-args))
+          (result (progn
+                   (empv--cmd 'set_property '(force-window immediate))
+                   (empv--cmd 'set_property '(vid auto))
+                   ,@forms)))
      result))
+
+(defmacro empv-defcmd (name cmd &optional args doc &rest props)
+  "Define an interactive empv command NAME that runs mpv CMD with ARGS.
+DOC is the docstring. PROPS is a property list for behavior control:
+:refresh - if non-nil, refresh playlist view after execution.
+:refresh-runtime - if non-nil, refresh only runtime fields in playlist view.
+:msg - a message string to display after execution."
+  (declare (doc-string 4) (indent 2))
+  (let ((refresh-full? (plist-get props :refresh))
+        (refresh-runtime? (plist-get props :refresh-runtime))
+        (msg (plist-get props :msg))
+        (body (if (and (listp cmd) (listp (car cmd)))
+                  `(empv--cmd-seq ,@cmd)
+                `(empv--cmd ',cmd ,args))))
+    `(defun ,name ()
+       ,doc
+       (interactive)
+       ,body
+       ,@(when refresh-full? '((empv-playlist--refresh-soon-if-visible)))
+       ,@(when refresh-runtime? '((empv-playlist--runtime-refresh-soon-if-visible)))
+       ,@(when msg `((empv--display-event ,msg))))))
+
+(defun empv--video-one-shot-on-file-loaded (_event)
+  "Apply deferred one-shot video re-enable after file load."
+  (when empv--video-one-shot-force-vid-auto-once
+    (setq empv--video-one-shot-force-vid-auto-once nil)
+    (empv--cmd 'set_property '(force-window immediate))
+    (empv--cmd 'set_property '(vid auto))))
+
+(defun empv--disable-video-output ()
+  "Disable video track selection and close forced video window."
+  (setq empv--video-one-shot-force-vid-auto-once nil)
+  (empv--cmd 'set_property '(vid no))
+  (empv--cmd 'set_property '(force-window no)))
+
+(defconst empv--exit-reset-variables
+  '((empv-playlist--observers-registered . nil)
+    (empv-playlist--runtime-observed-properties . nil)
+    (empv-playlist--last-runtime-info . nil)
+    (empv-playlist--runtime-pending-updates . nil)
+    (empv-playlist--duration-summary-cache . nil)
+    (empv-playlist--duration-summary-dirty . t)
+    (empv-playlist--column-layout-signature . nil)
+    (empv-playlist--sort-column . nil)
+    (empv-playlist--sort-direction . asc)
+    (empv-playlist--marked-ids . nil)
+    (empv-playlist--filter-text . nil)
+    (empv-playlist-random-mode . nil)
+    (empv--video-one-shot-source-pos . nil)
+    (empv--video-one-shot-source-path . nil)
+    (empv--video-one-shot-recovering . nil)
+    (empv-playlist--fetch-paused . nil)
+    (empv-playlist--fetch-total . 0)
+    (empv-playlist--fetch-done . 0)
+    (empv-playlist--fetch-progress-last-header-update . 0.0)
+    (empv-playlist--runtime-refresh-timer . nil)
+    (empv-playlist--metadata-db-disabled . nil))
+  "Scalar variables restored to defaults by `empv-exit'.")
+
+(defun empv--video-one-shot-has-next-p (state source-pos)
+  "Return non-nil when STATE has next item after SOURCE-POS."
+  (let ((playlist (and state (alist-get 'playlist state))))
+    (and (numberp source-pos)
+         (listp playlist)
+         (< (1+ source-pos) (length playlist)))))
+
+(defun empv--video-one-shot-post-resume-ensure-next (source-path ended-path)
+  "Skip to next track only when SOURCE-PATH equals ENDED-PATH and loop-file is off."
+  (when (and (stringp source-path)
+             (not (string-empty-p (string-trim source-path)))
+             (stringp ended-path)
+             (not (string-empty-p (string-trim ended-path)))
+             (string=
+              (empv--clean-uri source-path)
+              (empv--clean-uri ended-path)))
+    (let ((current-path
+           (condition-case nil
+               (empv--send-command-sync '("get_property" "path") nil nil)
+             (error nil)))
+          (loop-file
+           (condition-case nil
+               (empv--send-command-sync '("get_property" "loop-file") nil nil)
+             (error nil))))
+      (when (and (stringp current-path)
+                 (string=
+                  (empv--clean-uri current-path)
+                  (empv--clean-uri source-path))
+                 (not (equal loop-file "inf")))
+        (empv-playlist-next)))))
+
+(defun empv--video-one-shot-restart-and-resume (source-pos source-path ended-path observed-pos)
+  "Save playlist state, restart mpv, then resume playback.
+SOURCE-POS is one-shot video's index, SOURCE-PATH is its path.
+ENDED-PATH is the path right after one-shot video ended.
+OBSERVED-POS is current observed playlist position."
+  (unless empv--video-one-shot-recovering
+    (setq empv--video-one-shot-recovering t)
+    (empv--capture-resume-state-async
+     (lambda (state)
+       (if (not (empv--video-one-shot-has-next-p state source-pos))
+           (progn
+             (setq empv--video-one-shot-recovering nil)
+             (empv--disable-video-output))
+         (let* ((playlist (alist-get 'playlist state))
+                (resolved-pos (if (and (numberp observed-pos)
+                                       (>= observed-pos 0)
+                                       (< observed-pos (length playlist)))
+                                  observed-pos
+                                (1+ source-pos))))
+           (setf (alist-get 'playlist-pos state) resolved-pos)
+           (setf (alist-get 'path state) (nth resolved-pos playlist))
+           (empv--persist-resume-state state)
+           (run-with-timer
+            0.0 nil
+            (lambda (source-path ended-path)
+              (empv-exit)
+              (run-with-timer
+               0.25 nil
+               (lambda (source-path ended-path)
+                 (empv-resume)
+                 (run-with-timer
+                  0.35 nil
+                  (lambda (source-path ended-path)
+                    (empv--video-one-shot-post-resume-ensure-next source-path ended-path)
+                    (setq empv--video-one-shot-recovering nil))
+                  source-path ended-path))
+               source-path ended-path))
+            source-path ended-path)))))))
 
 (defmacro empv--transform-property (property fn)
   (declare (indent 1))
@@ -864,12 +1112,15 @@ This function also tries to disable sorting in `completing-read' function."
 
 (defun empv--seq-find-index (fn seq)
   "Return the first index in SEQ for which FN evaluate to non-nil."
-  (seq-position seq 'empv-dummy-item (lambda (it _) (funcall fn it))))
+  (seq-position seq nil (lambda (it _) (funcall fn it))))
 ;;;; Utility: empv
 
 (defun empv--running? ()
   "Return if there is an mpv instance running or not."
-  empv--process)
+  (and empv--process
+       (process-live-p empv--process)
+       empv--network-process
+       (process-live-p empv--network-process)))
 
 (defun empv--dbg (msg &rest rest)
   "Print MSG with REST if variable `empv--dbg' is non-nil."
@@ -954,30 +1205,38 @@ documentation."
     (setq empv--filter-running t)
     (unwind-protect
         ;; Consume complete JSON lines while preserving trailing partial data.
-        (let (newline-pos)
-          (while (setq newline-pos (string-search "\n" empv--process-buffer))
-            (let ((line (string-trim (substring empv--process-buffer 0 newline-pos))))
-              (setq empv--process-buffer (substring empv--process-buffer (1+ newline-pos)))
+        ;; Use one tail cut at the end to reduce intermediate string copies.
+        (let* ((buffer empv--process-buffer)
+               (start 0)
+               newline-pos)
+          (while (setq newline-pos (string-search "\n" buffer start))
+            (let ((line (string-trim (substring buffer start newline-pos))))
+              (setq start (1+ newline-pos))
               (unless (string-empty-p line)
                 (let* ((json-data (empv--read-result line))
                        (id (map-elt json-data 'id))
                        (request-id (map-elt json-data 'request_id))
                        (event-name (map-elt json-data 'event))
-                       (callback (map-elt empv--callback-table (format "%s" (or request-id id event-name)))))
+                       (callback-key (format "%s" (or request-id id event-name)))
+                       (callback (map-elt empv--callback-table callback-key)))
                   (empv--dbg
                    "<< data: %s, request_id: %s, has-cb?: %s"
                    json-data
                    request-id
                    (and callback t))
-                ;; Remove it first from callback table, so we don't get into
-                ;; a loop if an error occurs on the callback function
-                (when (not (plist-get callback :event?))
-                  (map-delete empv--callback-table (format "%s" request-id)))
-                (when-let* ((cb-fn (plist-get callback :fn)))
-                  (ignore-error (quit minibuffer-quit)
-                    (if (or request-id id)
+                  ;; Remove it first from callback table, so we don't get into
+                  ;; a loop if an error occurs on the callback function
+                  (when (not (plist-get callback :event?))
+                    (map-delete empv--callback-table (format "%s" request-id)))
+                  (when-let* ((cb-fn (plist-get callback :fn)))
+                    (ignore-error (quit minibuffer-quit)
+                      (if (or request-id id)
                           (funcall cb-fn (cdr (assoc 'data json-data)))
-                        (funcall cb-fn json-data)))))))))
+                        (funcall cb-fn json-data))))))))
+          (setq empv--process-buffer
+                (if (< start (length buffer))
+                    (substring buffer start)
+                  "")))
       (setq empv--filter-running nil))))
 ;;;; Process primitives
 
@@ -992,9 +1251,9 @@ documentation."
 
 (defun empv--make-network-process ()
   "Create the network process for mpv.
-Blocks until mpv process establishes it's socket interface."
+Blocks briefly until mpv process establishes it's socket interface."
   (setq empv--network-process
-        (empv--try-until-non-nil (result)
+        (empv--try-until-non-nil (result 20 0.01)
           (setq result
                 (ignore-error file-error
                   (make-network-process :name "empv-network-process"
@@ -1018,8 +1277,9 @@ happens."
                     (request_id . ,(string-to-number request-id)))))))
      (when callback
        (map-put! empv--callback-table request-id (list :fn callback :event? event?)))
-     (process-send-string empv--network-process (format "%s\n" msg))
-     (empv--dbg ">> %s" msg)
+     (if (and empv--network-process (process-live-p empv--network-process))
+         (process-send-string empv--network-process (format "%s\n" msg))
+       (empv--dbg "empv--send-command: network process is dead, dropping message: %S" command))
      request-id)))
 
 (defun empv--send-command-sync (command &optional timeout error-on-timeout)
@@ -1079,9 +1339,7 @@ events: https://mpv.io/manual/stable/#list-of-events"
       (run-hooks))))
 
 (defun empv--set-media-title (title)
-  (if (empv--running?)
-      (setq empv-media-title title)
-    (setq empv-media-title nil))
+  (setq empv-media-title (and (empv--running?) title))
   (seq-each (lambda (x) (funcall x empv-media-title)) empv-media-title-changed-hook))
 
 (defun empv--metadata-get (alist main fallback)
@@ -1140,11 +1398,9 @@ PATH is the path of the media file."
 (defun empv--play-uri (uri)
   "Play URI directly without path dispatch."
   (if (listp uri)
-      (empv--cmd
-       'stop nil
-       (dolist (u uri)
-         (empv-enqueue u))
-       (empv--cmd 'set_property '(pause :json-false)))
+      (progn
+        (empv--replace-playlist-from-list uri)
+        (empv--cmd 'set_property '(pause :json-false)))
     (when (file-exists-p uri)
       (setq uri (expand-file-name uri)))
     (let ((playlist-file? (empv--playlist-file-p uri)))
@@ -1333,18 +1589,24 @@ return a group string."
                (playlist (empv--resume-state-playlist-files playlist-data))
                (playlist-pos (empv--resume-state-normalize-number
                               (empv--send-command-sync '("get_property" "playlist-pos"))))
-               (path (empv--send-command-sync '("get_property" "path"))))
+               (path (empv--send-command-sync '("get_property" "path")))
+               (loop-file (empv--send-command-sync '("get_property" "loop-file")))
+               (loop-playlist (empv--send-command-sync '("get_property" "loop-playlist"))))
           (when playlist
             `((version . 1)
               (saved-at . ,(format-time-string "%FT%T%z"))
               (playlist . ,playlist)
               (playlist-pos . ,playlist-pos)
-              (path . ,path))))
+              (path . ,path)
+              (loop-file . ,loop-file)
+              (loop-playlist . ,loop-playlist)
+              (random-mode . ,empv-playlist-random-mode))))
       (error
        (empv--dbg "Capture resume state failed: %S" err)
        nil))))
 
-(defun empv--resume-state-build (playlist-data playlist-pos path)
+(defun empv--resume-state-build (playlist-data playlist-pos path
+                                               &optional loop-file loop-playlist random-mode)
   "Build persisted resume state from PLAYLIST-DATA, PLAYLIST-POS and PATH."
   (let ((playlist (empv--resume-state-playlist-files playlist-data)))
     (when playlist
@@ -1352,14 +1614,20 @@ return a group string."
         (saved-at . ,(format-time-string "%FT%T%z"))
         (playlist . ,playlist)
         (playlist-pos . ,(empv--resume-state-normalize-number playlist-pos))
-        (path . ,path)))))
+        (path . ,path)
+        (loop-file . ,loop-file)
+        (loop-playlist . ,loop-playlist)
+        (random-mode . ,random-mode)))))
 
 (defun empv--capture-resume-state-async (callback)
   "Capture current resume state asynchronously and pass it to CALLBACK."
   (when (empv--running?)
-    (empv--let-properties '(playlist playlist-pos path)
+    (empv--let-properties '(playlist playlist-pos path loop-file loop-playlist)
       (funcall callback
-               (empv--resume-state-build .playlist .playlist-pos .path)))))
+               (empv--resume-state-build
+                .playlist .playlist-pos .path
+                .loop-file .loop-playlist
+                empv-playlist-random-mode)))))
 
 (defun empv--resume-state-write (state)
   "Write resume STATE to disk."
@@ -1453,6 +1721,21 @@ return a group string."
   (when (eq state 'stopped)
     (empv--save-resume-state-async)))
 
+(defun empv--replace-playlist-from-list (playlist)
+  "Replace mpv playlist with PLAYLIST entries."
+  (when (listp playlist)
+    (let ((uris
+           (seq-filter
+            (lambda (uri)
+              (and (stringp uri)
+                   (not (string-empty-p (string-trim uri)))))
+            playlist)))
+      (if (null uris)
+          (empv--cmd 'playlist-clear)
+        (empv--cmd 'loadfile `(,(car uris) replace))
+        (dolist (uri (cdr uris))
+          (empv--cmd 'loadfile `(,uri append)))))))
+
 (defun empv--find-files-1 (path extensions &optional depth)
   "Find files with given EXTENSIONS under given PATH.
 DEPTH limits how deep to search in subdirectories."
@@ -1541,11 +1824,7 @@ DEPTH limits how deep to search in subdirectories."
 
 (defun empv--count-slashes (path)
   "Count the number of slashes in PATH."
-  (let ((count 0) (pos 0))
-    (while (setq pos (string-search "/" path pos))
-      (setq count (1+ count)
-            pos (1+ pos)))
-    count))
+  (seq-count (lambda (c) (eq c ?/)) path))
 
 (defun empv--file-scan-cache-ttl-for-count (count default-ttl)
   "Return effective scan-cache TTL for COUNT files.
@@ -1713,15 +1992,25 @@ Example:
   ;; property to get which chapter we are currently on.
   (let* ((current-chapter (nth chapter chapter-list))
          (next-chapter (nth (1+ chapter) chapter-list))
-         (current-chapter-time-pos (- time-pos (alist-get 'time current-chapter)))
-         (current-chapter-duration (- (or (alist-get 'time next-chapter) duration) (alist-get 'time current-chapter))))
-    (format
-     "(%s: %s, %s of %s (%d%%))"
-     (propertize "Chapter" 'face 'italic)
-     (propertize (alist-get 'title current-chapter chapter) 'face 'underline)
-     (empv--format-clock current-chapter-time-pos)
-     (empv--format-clock current-chapter-duration)
-     (* (/ current-chapter-time-pos current-chapter-duration) 100))))
+         (chapter-time (alist-get 'time current-chapter))
+         (next-chapter-time (alist-get 'time next-chapter))
+         (current-chapter-time-pos (when (and (numberp time-pos) (numberp chapter-time))
+                                     (- time-pos chapter-time)))
+         (current-chapter-duration (when (and (numberp chapter-time)
+                                              (or (numberp next-chapter-time)
+                                                  (numberp duration)))
+                                     (- (or next-chapter-time duration) chapter-time))))
+    (if (and (numberp current-chapter-time-pos)
+             (numberp current-chapter-duration)
+             (> current-chapter-duration 0))
+        (format
+         "(%s: %s, %s of %s (%d%%))"
+         (propertize "Chapter" 'face 'italic)
+         (propertize (format "%s" (alist-get 'title current-chapter chapter)) 'face 'underline)
+         (empv--format-clock current-chapter-time-pos)
+         (empv--format-clock current-chapter-duration)
+         (* (/ current-chapter-time-pos current-chapter-duration) 100))
+      "")))
 
 (defun empv-playlist--with-window-state-preserved (buf fn)
   "Call FN in BUF and preserve point/start for windows showing BUF."
@@ -1751,20 +2040,70 @@ Example:
                (- (float-time) start-time)
                fields)))
 
+(defun empv-playlist--visible-buffer ()
+  "Return playlist buffer when it is visible."
+  (when-let ((buf (get-buffer empv-playlist-buffer-name)))
+    (and (get-buffer-window buf) buf)))
+
+(defun empv-playlist--schedule-idle (timer-var delay fn)
+  "Schedule FN once after DELAY using TIMER-VAR."
+  (unless (symbol-value timer-var)
+    (set timer-var
+         (run-with-idle-timer
+          delay nil
+          (lambda ()
+            (set timer-var nil)
+            (funcall fn))))))
+
 (defun empv-playlist--soft-refresh ()
   "Refresh the UI only when idle to prevent lag."
-  (unless empv-playlist--refresh-timer
-    (setq empv-playlist--refresh-timer
-          (run-with-idle-timer 0.5 nil
-            (lambda ()
-              (setq empv-playlist--refresh-timer nil)
-              (when-let ((buf (get-buffer empv-playlist-buffer-name)))
-                (when (get-buffer-window buf)
-                  (empv-playlist--with-window-state-preserved
-                   buf
-                   (lambda ()
-                     (empv-playlist--update-header-line)
-                     (tabulated-list-print t))))))))))
+  (empv-playlist--schedule-idle
+   'empv-playlist--refresh-timer 0.5
+   (lambda ()
+     (when-let ((buf (empv-playlist--visible-buffer)))
+       (empv-playlist--with-window-state-preserved
+        buf
+        (lambda ()
+          (empv-playlist--update-header-line)
+          (tabulated-list-print t)))))))
+
+(defun empv-playlist--replace-visible-entry (id entry)
+  "Replace visible row ID with ENTRY in current playlist buffer.
+Return non-nil when row is found and updated."
+  (save-excursion
+    (goto-char (point-min))
+    (catch 'done
+      (while (< (point) (point-max))
+        (if (equal (tabulated-list-get-id) id)
+            (let ((inhibit-read-only t))
+              (tabulated-list-delete-entry)
+              (funcall tabulated-list-printer (car entry) (cadr entry))
+              (throw 'done t))
+          (forward-line 1)))
+      nil)))
+
+(defun empv-playlist--refresh-rows-if-visible (ids)
+  "Refresh visible IDS in-place when playlist buffer is on screen.
+Return t when row refresh succeeds or is unnecessary.
+Return nil when caller should fallback to full refresh."
+  (let ((uniq-ids (delete-dups (delq nil (copy-sequence ids)))))
+    (unless empv-playlist-row-refresh-enabled
+      (setq uniq-ids '(force-full-refresh)))
+    (if (null uniq-ids)
+        t
+      (when-let ((buf (get-buffer empv-playlist-buffer-name)))
+        (if (not (get-buffer-window buf))
+            t
+          (with-current-buffer buf
+            (if (not (eq major-mode 'empv-playlist-mode))
+                nil
+              (let ((ok t)
+                    (visible (empv-playlist--visible-entries)))
+                (dolist (id uniq-ids)
+                  (when-let ((entry (assoc id visible)))
+                    (unless (empv-playlist--replace-visible-entry id entry)
+                      (setq ok nil))))
+                ok))))))))
 
 (defun empv-playlist--parse-number (value)
   "Parse VALUE into a number if possible."
@@ -1794,10 +2133,38 @@ Example:
    ((eq pause t) 'paused)
    (t 'playing)))
 
-(defun empv-playlist--player-state-label (state)
-  "Return configured label for STATE symbol."
-  (or (alist-get state empv-playlist-header-state-labels)
-      (capitalize (symbol-name state))))
+(defun empv-playlist--status-prefix (state)
+  "Return status prefix label from STATE."
+  (let ((prefix (alist-get 'status empv-playlist-header-prefixes)))
+    (if (and (listp prefix)
+             (stringp (nth 0 prefix))
+             (stringp (nth 1 prefix))
+             (stringp (nth 2 prefix)))
+        (pcase state
+          ('playing (nth 0 prefix))
+          ('paused (nth 1 prefix))
+          (_ (nth 2 prefix)))
+      (or prefix "Status"))))
+
+(defun empv-playlist--playback-mode-label (shuffle loop-playlist loop-file)
+  "Return playback mode label from SHUFFLE, LOOP-PLAYLIST and LOOP-FILE."
+  (let ((shuffle? (empv-playlist--truthy shuffle))
+        (playlist-loop? (empv-playlist--truthy loop-playlist))
+        (single-loop? (empv-playlist--truthy loop-file))
+        (normal-label (or (alist-get 'normal empv-playlist-header-playback-mode-labels) "N"))
+        (shuffle-label (or (alist-get 'shuffle empv-playlist-header-playback-mode-labels) "R"))
+        (single-loop-label (or (alist-get 'single-loop empv-playlist-header-playback-mode-labels) "S"))
+        (playlist-loop-label (or (alist-get 'playlist-loop empv-playlist-header-playback-mode-labels) "P"))
+        (parts nil))
+    (when single-loop?
+      (push single-loop-label parts))
+    (when playlist-loop?
+      (push playlist-loop-label parts))
+    (when shuffle?
+      (push shuffle-label parts))
+    (if parts
+        (mapconcat #'identity (nreverse parts) "")
+      normal-label)))
 
 (defun empv-playlist--truthy (value)
   "Whether VALUE represents enabled/true in mpv terms."
@@ -1807,22 +2174,37 @@ Example:
            (equal value 'no)
            (equal value 0))))
 
-(defun empv-playlist--header-prefix (key)
-  "Return configured KEY prefix for playlist header."
-  (or (alist-get key empv-playlist-header-prefixes)
-      (symbol-name key)))
+(defun empv-playlist--header-prefix (key &optional runtime)
+  "Return configured KEY prefix for playlist header.
+RUNTIME is used for dynamic prefix selection."
+  (let ((prefix (alist-get key empv-playlist-header-prefixes)))
+    (cond
+     ((and (eq key 'status) runtime)
+      (empv-playlist--status-prefix
+       (empv-playlist--player-state-key
+        (alist-get 'pause runtime)
+        (alist-get 'paused-for-cache runtime))))
+     ((and (eq key 'volume)
+           (listp prefix)
+           (stringp (car prefix))
+           (stringp (cadr prefix)))
+      (if (empv-playlist--truthy (alist-get 'mute runtime))
+          (cadr prefix)
+        (car prefix)))
+     (t
+      (or prefix (symbol-name key))))))
 
-(defun empv-playlist--header-boolean-label (key enabled)
-  "Return configured boolean label for KEY based on ENABLED."
-  (let* ((labels (alist-get key empv-playlist-header-boolean-labels))
-         (on-label (or (car-safe labels) "on"))
-         (off-label (or (cdr-safe labels) "off")))
-    (if enabled on-label off-label)))
+(defun empv-playlist--escape-mode-line-text (text)
+  "Escape TEXT for mode-line/header-line rendering."
+  (replace-regexp-in-string "%" "%%" (format "%s" text) t t))
 
-(defun empv-playlist--header-item-text (key value)
-  "Render a header KEY and VALUE text pair."
-  (let ((prefix (empv-playlist--header-prefix key)))
-    (format "%s:%s" prefix value)))
+(defun empv-playlist--header-item-text (key value &optional runtime)
+  "Render a header KEY and VALUE text pair.
+RUNTIME is used for dynamic prefix selection."
+  (let ((prefix (empv-playlist--header-prefix key runtime)))
+    (format "%s:%s"
+            (empv-playlist--escape-mode-line-text prefix)
+            (empv-playlist--escape-mode-line-text value))))
 
 (defun empv-playlist--header-items-effective ()
   "Return effective header items list."
@@ -1833,14 +2215,8 @@ Example:
   (let ((items (or header-items (empv-playlist--header-items-effective)))
         (props nil))
     (when items
-      (when (memq 'state items)
-        (setq props (append props '(pause paused-for-cache))))
-      (when (memq 'shuffle items)
-        (push 'shuffle props))
-      (when (memq 'playlist-loop items)
-        (push 'loop-playlist props))
-      (when (memq 'single-loop items)
-        (push 'loop-file props))
+      (when (memq 'status items)
+        (setq props (append props '(pause paused-for-cache loop-playlist loop-file))))
       (when (memq 'progress items)
         (setq props (append props '(time-pos duration percent-pos))))
       (when (memq 'volume items)
@@ -1898,29 +2274,28 @@ Example:
 
 (defun empv-playlist--format-column-value (column row)
   "Format COLUMN from ROW for display."
-  (pcase column
-    ('id (let* ((id-text (format "%s" (or (alist-get 'id row) 0)))
-                (current (alist-get 'current row))
-                (marked (alist-get 'marked row))
-                (prefix (if (and current empv-playlist-current-prefix)
-                            (format "%s" empv-playlist-current-prefix)
-                          ""))
-                (mark-prefix (if marked "* " ""))
-                (cell-text (format "%s%s%s" mark-prefix prefix id-text))
-                (id-width (or (nth 2 (assq 'id empv-playlist--column-specs)) 0))
-                (padding (max 0 (- id-width
-                                   (string-width cell-text)
-                                   (if current 1 0)))))
-           (format "%s%s" (make-string padding ?\s) cell-text)))
-    ('title (or (alist-get 'title row) "..."))
-    ('artist (or (alist-get 'artist row) "..."))
-    ('album (or (alist-get 'album row) "..."))
-    ('filename (or (alist-get 'filename row) "..."))
-    ('duration (if-let ((duration (alist-get 'duration row)))
-                   (empv-playlist--format-duration duration)
-                 "--:--"))
-    ('track (empv-playlist--format-track (alist-get 'track row)))
-    (_ "")))
+  (let* ((spec (assoc column empv-playlist--column-specs))
+         (props (nthcdr 3 spec))
+         (getter (plist-get props :getter))
+         (formatter (plist-get props :formatter))
+         (raw-val (if getter (funcall getter row) (alist-get column row))))
+    (cond
+     ((eq column 'id)
+      (let* ((id-text (format "%s" (or raw-val 0)))
+             (current (alist-get 'current row))
+             (marked (alist-get 'marked row))
+             (prefix (if (and current empv-playlist-current-prefix)
+                         (format "%s" empv-playlist-current-prefix)
+                       ""))
+             (mark-prefix (if marked "* " ""))
+             (cell-text (format "%s%s%s" mark-prefix prefix id-text))
+             (id-width (or (nth 2 spec) 0))
+             (padding (max 0 (- id-width
+                                (string-width cell-text)
+                                (if current 1 0)))))
+        (format "%s%s" (make-string padding ?\s) cell-text)))
+     (t
+      (if formatter (funcall formatter raw-val) (format "%s" (or raw-val "")))))))
 
 (defun empv-playlist--column-known-p (column)
   "Whether COLUMN is a supported playlist column."
@@ -1962,13 +2337,7 @@ Example:
       (when changed
         (setf (alist-get 'current info) current)
         (puthash file info empv-playlist--file-to-info)
-        (let ((face (if current empv-playlist-current-line-face nil)))
-          (dolist (column (or empv-playlist--active-columns
-                              (empv-playlist--active-columns-computed)))
-            (empv-playlist--set-column-cell vec column
-                                            (empv-playlist--format-column-value column info)
-                                            face
-                                            file))))
+        (empv-playlist--refresh-row-cells vec info file))
       changed)))
 
 (defun empv-playlist--set-row-marked (id marked)
@@ -1980,13 +2349,7 @@ Example:
       (when changed
         (setf (alist-get 'marked info) marked)
         (puthash file info empv-playlist--file-to-info)
-        (let ((face (if (alist-get 'current info) empv-playlist-current-line-face nil)))
-          (dolist (column (or empv-playlist--active-columns
-                              (empv-playlist--active-columns-computed)))
-            (empv-playlist--set-column-cell vec column
-                                            (empv-playlist--format-column-value column info)
-                                            face
-                                            file))))
+        (empv-playlist--refresh-row-cells vec info file))
       changed)))
 
 (defun empv-playlist--entry-matches-filter-p (entry filter-needle)
@@ -2077,9 +2440,11 @@ KEYS are tried in both lower/upper forms and symbol/string forms."
                   (alist-get name-up tags nil nil #'equal)))))
     value))
 
-(defun empv-playlist--probe-file (file)
-  "Return local probe target for FILE, or nil if it is not probeable."
-  (let ((uri (plist-get (empv--extract-empv-metadata-from-path file) :uri)))
+(defun empv-playlist--probe-file (file &optional clean-uri)
+  "Return local probe target for FILE, or nil if it is not probeable.
+When CLEAN-URI is non-nil, reuse it as normalized URI."
+  (let ((uri (or clean-uri
+                 (plist-get (empv--extract-empv-metadata-from-path file) :uri))))
     (cond
      ((not uri) nil)
      ((file-remote-p uri) nil)
@@ -2300,14 +2665,14 @@ Rules:
           (or (/= mtime stored-mtime)
               (/= size stored-size)))))))
 
-(defun empv-playlist--db-upsert (probe-file info &optional ffprobe-json db)
-  "Upsert INFO for PROBE-FILE into sqlite cache."
+(defun empv-playlist--db-upsert (probe-file info &optional ffprobe-json db existing)
+  "Upsert INFO for PROBE-FILE into sqlite cache.
+When EXISTING is provided, reuse it to avoid an extra sqlite read."
   (when-let* ((basename (empv-playlist--probe-basename probe-file))
               (db (or db (empv-playlist--db-ensure-open))))
     (condition-case err
-        (let* ((existing (and (not ffprobe-json)
-                              (empv-playlist--db-get probe-file)))
-               (final-json (or ffprobe-json (plist-get existing :ffprobe-json)))
+        (let* ((existing-entry existing)
+               (final-json ffprobe-json)
                (stats (empv-playlist--probe-file-stats probe-file))
                (mtime (nth 0 stats))
                (size (nth 1 stats))
@@ -2316,8 +2681,13 @@ Rules:
                (album (alist-get 'album info))
                (track (alist-get 'track info))
                (duration (empv-playlist--parse-number (alist-get 'duration info)))
-               (existing-path (plist-get existing :last-path))
+               (existing-path nil)
                (now (truncate (float-time (current-time)))))
+          (when (null final-json)
+            (unless existing-entry
+              (setq existing-entry (empv-playlist--db-get probe-file)))
+            (setq final-json (plist-get existing-entry :ffprobe-json))
+            (setq existing-path (plist-get existing-entry :last-path)))
           (when (and (stringp existing-path)
                      (stringp probe-file)
                      (not (string= existing-path probe-file)))
@@ -2338,15 +2708,20 @@ Rules:
 
 (defun empv-playlist--db-with-transaction (db fn)
   "Run FN in a SQLite transaction on DB and return FN result."
-  (condition-case err
-      (progn
-        (sqlite-execute db "BEGIN")
-        (let ((result (funcall fn)))
-          (sqlite-execute db "COMMIT")
-          result))
-    (error
-     (ignore-errors (sqlite-execute db "ROLLBACK"))
-     (signal (car err) (cdr err)))))
+  (if (> empv-playlist--db-transaction-depth 0)
+      (let ((empv-playlist--db-transaction-depth
+             (1+ empv-playlist--db-transaction-depth)))
+        (funcall fn))
+    (condition-case err
+        (let ((empv-playlist--db-transaction-depth
+               (1+ empv-playlist--db-transaction-depth)))
+          (sqlite-execute db "BEGIN")
+          (let ((result (funcall fn)))
+            (sqlite-execute db "COMMIT")
+            result))
+      (error
+       (ignore-errors (sqlite-execute db "ROLLBACK"))
+       (signal (car err) (cdr err))))))
 
 (defun empv-playlist--parse-ffprobe-buffer (&optional include-output)
   "Parse current buffer as ffprobe JSON.
@@ -2408,6 +2783,30 @@ Return value is plist (:info INFO :json OUTPUT), or nil."
             (error
              (empv--dbg "ffprobe parse failed (%s): %S" probe-file err)
              nil)))))))
+
+(defun empv-playlist--metadata-reconcile-one (probe-file ffprobe-available &optional db existing)
+  "Reconcile metadata cache for one PROBE-FILE.
+Return one of symbols: `updated', `skipped' or `failed'."
+  (if (not (stringp probe-file))
+      'skipped
+    (let* ((existing-entry (or existing (empv-playlist--db-get probe-file)))
+           (existing-info (and existing-entry (plist-get existing-entry :info)))
+           (probed (and ffprobe-available
+                        (file-exists-p probe-file)
+                        (empv-playlist--probe-with-ffprobe probe-file)))
+           (fallback (and (not probed)
+                          (empv-playlist--parse-info-from-filename
+                           (file-name-nondirectory probe-file))))
+           (incoming (or (and probed (plist-get probed :info))
+                         fallback)))
+      (if (not incoming)
+          'skipped
+        (let ((info (empv-playlist--merge-entry-info existing-info incoming)))
+          (puthash probe-file info empv-playlist-metadata-cache)
+          (if (empv-playlist--db-upsert
+               probe-file info (and probed (plist-get probed :json)) db existing-entry)
+              'updated
+            'failed))))))
 
 (defun empv-playlist--metadata-db-cleanup (db &optional vacuum)
   "Clean invalid rows in sqlite metadata cache DB.
@@ -2506,23 +2905,77 @@ Only applies when cache is available and clean."
         (setq known-count (1+ known-count))))
       (setq empv-playlist--duration-summary-cache (cons known-seconds known-count)))))
 
+(defconst empv-playlist--runtime-keys
+  '(playlist-pos pause paused-for-cache time-pos duration percent-pos
+                 shuffle loop-playlist loop-file volume volume-max mute)
+  "Runtime keys used by playlist refresh and header updates.")
+
+(defconst empv-playlist--entry-metadata-columns
+  '(title artist album track duration)
+  "Playlist columns derived from metadata updates.")
+
+(defun empv-playlist--runtime-from-values
+    (playlist-pos pause paused-for-cache time-pos duration percent-pos shuffle loop-playlist loop-file
+                  volume volume-max mute)
+  "Build a runtime alist from observed playback values."
+  (cl-pairlis empv-playlist--runtime-keys
+              (list playlist-pos pause paused-for-cache time-pos duration percent-pos
+                    shuffle loop-playlist loop-file volume volume-max mute)))
+
+(defun empv-playlist--apply-runtime-info
+    (playlist-pos pause paused-for-cache time-pos duration percent-pos shuffle loop-playlist loop-file
+                  volume volume-max mute &optional updated-keys)
+  "Compatibility wrapper around `empv-playlist--apply-runtime-state'."
+  (empv-playlist--apply-runtime-state
+   (empv-playlist--runtime-from-values
+    playlist-pos pause paused-for-cache time-pos duration percent-pos shuffle loop-playlist loop-file
+    volume volume-max mute)
+   updated-keys))
+
+(defun empv-playlist--header-field-value (key runtime known-seconds known-count count)
+  "Build header field value for KEY using RUNTIME and known duration context."
+  (pcase key
+    ('status
+     (empv-playlist--playback-mode-label
+      empv-playlist-random-mode
+      (alist-get 'loop-playlist runtime)
+      (alist-get 'loop-file runtime)))
+    ('progress
+     (format "%s/%s"
+             (empv-playlist--format-duration (alist-get 'time-pos runtime))
+             (empv-playlist--format-duration (alist-get 'duration runtime))))
+    ('total-duration
+     (empv-playlist--format-duration known-seconds))
+    ('volume
+     (let* ((volume (alist-get 'volume runtime))
+            (volume-max (alist-get 'volume-max runtime))
+            (volume-text (if (numberp volume) (format "%d%%" (floor volume)) "--"))
+            (volume-max-text (if (numberp volume-max) (format "%d%%" (floor volume-max)) "--")))
+       (format "%s/%s" volume-text volume-max-text)))
+    ('known-duration
+     (when (< known-count count)
+       (format "%d/%d" known-count count)))
+    ('scan-progress
+     (cond
+      ((<= empv-playlist--fetch-total 0) nil)
+      (empv-playlist--fetch-paused
+       (format "%d/%d paused"
+               empv-playlist--fetch-done
+               empv-playlist--fetch-total))
+      (t
+       (format "%d/%d"
+               empv-playlist--fetch-done
+               empv-playlist--fetch-total))))
+    (_ nil)))
+
 (defun empv-playlist--update-header-line ()
   "Update playlist summary in header line."
   (when-let ((buf (get-buffer empv-playlist-buffer-name)))
     (with-current-buffer buf
       (when (eq major-mode 'empv-playlist-mode)
         (let* ((header-items (empv-playlist--header-items-effective))
-               (need-state (memq 'state header-items))
-               (need-shuffle (memq 'shuffle header-items))
-               (need-playlist-loop (memq 'playlist-loop header-items))
-               (need-single-loop (memq 'single-loop header-items))
-               (need-progress (memq 'progress header-items))
-               (need-total-duration (memq 'total-duration header-items))
-               (need-volume (memq 'volume header-items))
-               (need-known-duration (memq 'known-duration header-items))
-               (need-scan-progress (memq 'scan-progress header-items))
-               (need-actions (memq 'actions header-items))
-               (need-duration-scan (or need-total-duration need-known-duration))
+               (need-duration-scan (or (memq 'total-duration header-items)
+                                       (memq 'known-duration header-items)))
                (known-summary nil)
                (known-seconds 0.0)
                (known-count 0)
@@ -2534,114 +2987,58 @@ Only applies when cache is available and clean."
               (setq known-seconds (car known-summary))
               (setq known-count (cdr known-summary)))
             (let* ((runtime empv-playlist--last-runtime-info)
-                   (field-values nil)
                    (parts nil))
-              (when need-state
-                (let ((state-key (if runtime
-                                     (empv-playlist--player-state-key
-                                      (alist-get 'pause runtime)
-                                      (alist-get 'paused-for-cache runtime))
-                                   'stopped)))
-                  (push `(state . ,(empv-playlist--player-state-label state-key)) field-values)))
-              (when need-shuffle
-                (let ((enabled empv-playlist-random-mode))
-                  (push `(shuffle . ,(empv-playlist--header-boolean-label 'shuffle enabled)) field-values)))
-              (when need-playlist-loop
-                (let ((enabled (empv-playlist--truthy (alist-get 'loop-playlist runtime))))
-                  (push `(playlist-loop . ,(empv-playlist--header-boolean-label 'playlist-loop enabled)) field-values)))
-              (when need-single-loop
-                (let ((enabled (empv-playlist--truthy (alist-get 'loop-file runtime))))
-                  (push `(single-loop . ,(empv-playlist--header-boolean-label 'single-loop enabled)) field-values)))
-              (when need-progress
-                (let* ((time-pos (alist-get 'time-pos runtime))
-                       (duration (alist-get 'duration runtime))
-                       (progress-text (format
-                                       "%s/%s"
-                                       (empv-playlist--format-duration time-pos)
-                                       (empv-playlist--format-duration duration))))
-                  (push `(progress . ,progress-text) field-values)))
-              (when need-total-duration
-                (push `(total-duration . ,(empv-playlist--format-duration known-seconds))
-                      field-values))
-              (when need-volume
-                (let* ((volume (alist-get 'volume runtime))
-                       (volume-max (alist-get 'volume-max runtime))
-                       (mute-cell (assq 'mute runtime))
-                       (volume-text (if (numberp volume) (format "%d%%" (floor volume)) "--"))
-                       (volume-max-text (if (numberp volume-max) (format "%d%%" (floor volume-max)) "--"))
-                       (mute-text (if mute-cell
-                                      (if (empv-playlist--truthy (cdr mute-cell)) "Muted" "Unmuted")
-                                    "--")))
-                  (push `(volume . ,(format "%s/%s %s" volume-text volume-max-text mute-text)) field-values)))
-              (when need-known-duration
-                (let ((known-duration-text (when (< known-count count)
-                                             (format "%d/%d" known-count count))))
-                  (push `(known-duration . ,known-duration-text) field-values)))
-              (when need-scan-progress
-                (let ((scan-text (cond
-                                  ((<= empv-playlist--fetch-total 0) nil)
-                                  (empv-playlist--fetch-paused
-                                   (format "%d/%d paused"
-                                           empv-playlist--fetch-done
-                                           empv-playlist--fetch-total))
-                                  (t
-                                   (format "%d/%d"
-                                           empv-playlist--fetch-done
-                                           empv-playlist--fetch-total)))))
-                  (push `(scan-progress . ,scan-text) field-values)))
-              (when need-actions
-                (push `(actions . ,empv-playlist-header-actions-text) field-values))
               (dolist (key header-items)
-                (let ((value (alist-get key field-values)))
+                (let ((value (empv-playlist--header-field-value
+                              key runtime known-seconds known-count count)))
                   (when (and value
                              (not (and (stringp value) (string-empty-p value))))
-                    (push (empv-playlist--header-item-text key value) parts))))
+                    (push (empv-playlist--header-item-text key value runtime) parts))))
               (setq header-line-format
                     (if parts
                         (string-join (nreverse parts) " | ")
                       nil)))))))))
 
-(defun empv-playlist--apply-runtime-info
-    (playlist-pos pause paused-for-cache time-pos duration percent-pos shuffle loop-playlist loop-file
-                  volume volume-max mute
-                  &optional updated-keys)
-  "Apply runtime playback info to the visible playlist entries.
+(defun empv-playlist--refresh-row-cells (vec info file &optional columns)
+  "Refresh VEC cells from INFO for FILE.
+When COLUMNS is non-nil, only refresh those columns."
+  (let ((face (if (alist-get 'current info) empv-playlist-current-line-face nil)))
+    (dolist (column (or columns
+                        empv-playlist--active-columns
+                        (empv-playlist--active-columns-computed)))
+      (empv-playlist--set-column-cell vec column
+                                      (empv-playlist--format-column-value column info)
+                                      face
+                                      file))))
+
+(defun empv-playlist--apply-runtime-state (incoming &optional updated-keys)
+  "Apply INCOMING runtime alist to the visible playlist entries.
 When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
-  (let* ((all-keys '(playlist-pos pause paused-for-cache time-pos duration
-                                 percent-pos shuffle loop-playlist loop-file
-                                 volume volume-max mute))
-         (keys (or updated-keys all-keys))
-         (incoming `((playlist-pos . ,playlist-pos)
-                     (pause . ,pause)
-                     (paused-for-cache . ,paused-for-cache)
-                     (time-pos . ,time-pos)
-                     (duration . ,duration)
-                     (percent-pos . ,percent-pos)
-                     (shuffle . ,shuffle)
-                     (loop-playlist . ,loop-playlist)
-                     (loop-file . ,loop-file)
-                     (volume . ,volume)
-                     (volume-max . ,volume-max)
-                     (mute . ,mute)))
+  (let* ((keys (or updated-keys empv-playlist--runtime-keys))
          (previous-runtime (or empv-playlist--last-runtime-info '()))
          (previous-pos (alist-get 'playlist-pos previous-runtime))
-         (runtime (copy-alist previous-runtime)))
+         (runtime (copy-alist previous-runtime))
+         (row-refresh-ids nil))
     (dolist (key keys)
       (setf (alist-get key runtime) (alist-get key incoming)))
     (setq empv-playlist--last-runtime-info runtime)
-    (when (memq 'playlist-pos (or updated-keys '(playlist-pos)))
+    (when (memq 'playlist-pos keys)
       (let* ((current-pos (alist-get 'playlist-pos runtime))
              (changed nil))
         (when (numberp previous-pos)
-          (setq changed (or (empv-playlist--set-row-current previous-pos nil) changed)))
+          (setq changed (or (empv-playlist--set-row-current previous-pos nil) changed))
+          (push previous-pos row-refresh-ids))
         (when (numberp current-pos)
-          (setq changed (or (empv-playlist--set-row-current current-pos t) changed)))
+          (setq changed (or (empv-playlist--set-row-current current-pos t) changed))
+          (push current-pos row-refresh-ids))
         (when changed
-          (empv-playlist--soft-refresh))))
+          (unless (empv-playlist--refresh-rows-if-visible row-refresh-ids)
+            (empv-playlist--soft-refresh)))))
     (when (and (numberp (alist-get 'playlist-pos runtime))
                (>= (alist-get 'playlist-pos runtime) 0)
                (numberp (alist-get 'duration runtime)))
-      (when-let* ((file (gethash (alist-get 'playlist-pos runtime) empv-playlist--id-to-file))
+      (when-let* ((playlist-pos (alist-get 'playlist-pos runtime))
+                  (file (gethash playlist-pos empv-playlist--id-to-file))
                   (vec (gethash file empv-playlist--file-to-vec)))
         (let* ((old-info (gethash file empv-playlist--file-to-info))
                (old-duration (alist-get 'duration old-info))
@@ -2653,20 +3050,21 @@ When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
             (empv-playlist--set-column-cell vec 'duration
                                             (empv-playlist--format-duration new-duration)
                                             (empv-playlist--entry-face vec)
-                                            file)))))
+                                            file)
+            (push playlist-pos row-refresh-ids)))))
     (when empv-playlist-header-items
       (empv-playlist--update-header-line))
     (when (and (empv-playlist--column-enabled-p 'duration)
-               (memq 'duration (or updated-keys '(duration))))
-      (empv-playlist--soft-refresh))))
+               (memq 'duration keys))
+      (unless (empv-playlist--refresh-rows-if-visible row-refresh-ids)
+        (empv-playlist--soft-refresh)))))
 
 (defun empv-playlist--runtime-refresh-if-visible (&rest _)
   "Refresh runtime-only fields when playlist buffer is visible."
-  (when-let ((buf (get-buffer empv-playlist-buffer-name)))
-    (when (get-buffer-window buf)
-      (with-current-buffer buf
-        (when (eq major-mode 'empv-playlist-mode)
-          (empv-playlist--apply-pending-runtime-updates))))))
+  (when-let ((buf (empv-playlist--visible-buffer)))
+    (with-current-buffer buf
+      (when (eq major-mode 'empv-playlist-mode)
+        (empv-playlist--apply-pending-runtime-updates)))))
 
 (defun empv-playlist--runtime-refresh-delay ()
   "Return runtime refresh delay according to playlist size."
@@ -2683,22 +3081,6 @@ When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
     (push (cons property value) empv-playlist--runtime-pending-updates))
   (empv-playlist--runtime-refresh-soon-if-visible))
 
-(defun empv-playlist--apply-runtime-alist (runtime &optional updated-keys)
-  "Apply RUNTIME alist values into current playlist UI."
-  (empv-playlist--apply-runtime-info (alist-get 'playlist-pos runtime)
-                                     (alist-get 'pause runtime)
-                                     (alist-get 'paused-for-cache runtime)
-                                     (alist-get 'time-pos runtime)
-                                     (alist-get 'duration runtime)
-                                     (alist-get 'percent-pos runtime)
-                                     (alist-get 'shuffle runtime)
-                                     (alist-get 'loop-playlist runtime)
-                                     (alist-get 'loop-file runtime)
-                                     (alist-get 'volume runtime)
-                                     (alist-get 'volume-max runtime)
-                                     (alist-get 'mute runtime)
-                                     updated-keys))
-
 (defun empv-playlist--apply-pending-runtime-updates ()
   "Apply queued runtime observe updates into playlist runtime cache/UI."
   (when empv-playlist--runtime-pending-updates
@@ -2711,63 +3093,41 @@ When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
         (setf (alist-get (car update) runtime) (cdr update))
         (push (car update) updated-keys))
       (setq empv-playlist--last-runtime-info runtime)
-      (empv-playlist--apply-runtime-alist runtime (delete-dups (nreverse updated-keys)))
+      (empv-playlist--apply-runtime-state runtime (delete-dups (nreverse updated-keys)))
       (empv-playlist--profile-log 'runtime start-time
                                   :updates (length updates)
                                   :keys updated-keys))))
 
 (defun empv-playlist--runtime-refresh-soon-if-visible (&rest _)
   "Schedule lightweight runtime refresh for playlist buffer."
-  (unless empv-playlist--runtime-refresh-timer
-    (setq empv-playlist--runtime-refresh-timer
-          (run-with-idle-timer
-           (empv-playlist--runtime-refresh-delay) nil
-           (lambda ()
-             (setq empv-playlist--runtime-refresh-timer nil)
-             (empv-playlist--runtime-refresh-if-visible))))))
+  (empv-playlist--schedule-idle
+   'empv-playlist--runtime-refresh-timer
+   (empv-playlist--runtime-refresh-delay)
+   #'empv-playlist--runtime-refresh-if-visible))
 
 (defun empv-playlist--update-entry-quiet (file info)
   "Update memory entry and schedule a soft refresh."
   (when-let ((vec (gethash file empv-playlist--file-to-vec)))
-      (let* ((current-info (gethash file empv-playlist--file-to-info))
-             (old-duration (alist-get 'duration current-info))
-             (merged-info (empv-playlist--merge-entry-info current-info info))
-           (title (alist-get 'title merged-info))
-           (artist (alist-get 'artist merged-info))
-           (album (alist-get 'album merged-info))
-             (track (alist-get 'track merged-info))
-             (duration (alist-get 'duration merged-info))
-             (full-path (empv-playlist--entry-file vec))
-             (cell-face (empv-playlist--entry-face vec)))
+    (let* ((current-info (gethash file empv-playlist--file-to-info))
+           (old-duration (alist-get 'duration current-info))
+           (merged-info (empv-playlist--merge-entry-info current-info info))
+           (duration (alist-get 'duration merged-info))
+           (full-path (empv-playlist--entry-file vec)))
       ;; Invalidate cached search text; rebuild lazily when filtering is used.
       (setf (alist-get 'search-text merged-info) nil)
       (puthash file merged-info empv-playlist--file-to-info)
       (empv-playlist--invalidate-visible-cache)
       (empv-playlist--duration-summary-adjust old-duration duration)
-      (when title
-        (empv-playlist--set-column-cell vec 'title title cell-face full-path))
-      (when artist
-        (empv-playlist--set-column-cell vec 'artist artist cell-face full-path))
-      (when album
-        (empv-playlist--set-column-cell vec 'album album cell-face full-path))
-      (when track
-        (empv-playlist--set-column-cell vec 'track
-                                        (empv-playlist--format-track track)
-                                        cell-face
-                                        full-path))
-      (when (numberp duration)
-        (empv-playlist--set-column-cell vec 'duration
-                                        (empv-playlist--format-duration duration)
-                                        cell-face
-                                        full-path))
+      (empv-playlist--refresh-row-cells
+       vec merged-info full-path empv-playlist--entry-metadata-columns)
       (empv-playlist--soft-refresh))))
 
 (defun empv-playlist--sync-current-metadata (path metadata &optional duration)
   "Sync currently playing PATH metadata to playlist view."
   (when (and path (or metadata (numberp duration)))
     (let* ((incoming (empv-playlist--make-entry-info metadata duration))
-           (probe-file (or (empv-playlist--probe-file path)
-                           (empv-playlist--probe-file (empv--clean-uri path))))
+           (clean-path (empv--clean-uri path))
+           (probe-file (empv-playlist--probe-file path clean-path))
            (cached (and probe-file (empv-playlist--get-cached-info probe-file)))
            (info (empv-playlist--merge-entry-info cached incoming)))
       (when probe-file
@@ -2780,26 +3140,32 @@ When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
 
 (defun empv-playlist--refresh-if-visible (&rest _)
   "Refresh playlist buffer when it is visible."
-  (when-let ((buf (get-buffer empv-playlist-buffer-name)))
-    (when (get-buffer-window buf)
-      (with-current-buffer buf
-        (when (eq major-mode 'empv-playlist-mode)
-          (empv-playlist-refresh))))))
+  (when-let ((buf (empv-playlist--visible-buffer)))
+    (with-current-buffer buf
+      (when (eq major-mode 'empv-playlist-mode)
+        (empv-playlist-refresh)))))
 
 (defun empv-playlist--refresh-soon-if-visible (&rest _)
   "Refresh playlist buffer on idle when it is visible."
-  (unless empv-playlist--refresh-soon-timer
-    (setq empv-playlist--refresh-soon-timer
-          (run-with-idle-timer
-           0.1 nil
-           (lambda ()
-             (setq empv-playlist--refresh-soon-timer nil)
-             (empv-playlist--refresh-if-visible))))))
+  (empv-playlist--schedule-idle
+   'empv-playlist--refresh-soon-timer 0.1
+   #'empv-playlist--refresh-if-visible))
 
 (defun empv-playlist--playlist-pos-observe-callback (playlist-pos)
   "Handle `playlist-pos' observe update without full playlist rebuild."
   (when-let ((pos (empv-playlist--parse-number playlist-pos)))
-    (empv-playlist--runtime-observe-callback 'playlist-pos pos)))
+    ;; mpv may emit transient negative playlist-pos during reload/switch.
+    ;; Ignore this transition to avoid false one-shot completion handling.
+    (when (>= pos 0)
+      (when (and (numberp empv--video-one-shot-source-pos)
+                 (/= pos empv--video-one-shot-source-pos))
+        (let ((source-pos empv--video-one-shot-source-pos)
+              (source-path empv--video-one-shot-source-path)
+              (ended-path (gethash pos empv-playlist--id-to-file)))
+          (setq empv--video-one-shot-source-pos nil)
+          (setq empv--video-one-shot-source-path nil)
+          (empv--video-one-shot-restart-and-resume source-pos source-path ended-path pos)))
+      (empv-playlist--runtime-observe-callback 'playlist-pos pos))))
 
 (defun empv-playlist--ensure-observers ()
   "Ensure playlist-view refresh observers are registered once."
@@ -2811,9 +3177,13 @@ When UPDATED-KEYS is non-nil, only those keys are updated in runtime cache."
       (setq empv-playlist--observers-registered t))
     (dolist (prop (empv-playlist--runtime-trigger-properties-for-playlist-view))
       (unless (memq prop empv-playlist--runtime-observed-properties)
-        (empv-observe prop
-                      (lambda (value)
-                        (empv-playlist--runtime-observe-callback prop value)))
+        (let ((callback
+               (or (gethash prop empv-playlist--runtime-observer-callbacks)
+                   (let ((cb (lambda (value)
+                               (empv-playlist--runtime-observe-callback prop value))))
+                     (puthash prop cb empv-playlist--runtime-observer-callbacks)
+                     cb))))
+          (empv-observe prop callback))
         (push prop empv-playlist--runtime-observed-properties)))))
 
 (defun empv-playlist-stop-fetch-workers (&optional clear-queue)
@@ -2844,6 +3214,7 @@ When CLEAR-QUEUE is non-nil, also clear pending fetch queue."
   "Reset ffprobe fetch progress with TOTAL jobs."
   (setq empv-playlist--fetch-total (max 0 (or total 0)))
   (setq empv-playlist--fetch-done 0)
+  (setq empv-playlist--fetch-progress-last-header-update 0.0)
   (empv-playlist--update-header-line))
 
 (defun empv-playlist--fetch-progress-step ()
@@ -2851,7 +3222,12 @@ When CLEAR-QUEUE is non-nil, also clear pending fetch queue."
   (when (> empv-playlist--fetch-total 0)
     (setq empv-playlist--fetch-done
           (min empv-playlist--fetch-total (1+ empv-playlist--fetch-done))))
-  (empv-playlist--update-header-line))
+  (let* ((now (float-time))
+         (done (>= empv-playlist--fetch-done empv-playlist--fetch-total)))
+    (when (or done
+              (>= (- now empv-playlist--fetch-progress-last-header-update) 0.1))
+      (setq empv-playlist--fetch-progress-last-header-update now)
+      (empv-playlist--update-header-line))))
 
 (defun empv-playlist--ffprobe-worker-limit ()
   "Return effective ffprobe worker concurrency."
@@ -3116,7 +3492,8 @@ When ASK-SYNC is non-nil and `empv-playlist-sort-sync-to-mpv' is nil, ask user."
   (cl-loop for column in empv-playlist--active-columns
            for index from 0
            do (puthash column index empv-playlist--column-index-map))
-  (unless (equal empv-playlist--active-columns empv-playlist--column-layout-signature)
+  (unless (and tabulated-list-format
+               (equal empv-playlist--active-columns empv-playlist--column-layout-signature))
     (setq tabulated-list-format
           (apply
            #'vector
@@ -3135,7 +3512,8 @@ When ASK-SYNC is non-nil and `empv-playlist-sort-sync-to-mpv' is nil, ask user."
 (define-derived-mode empv-playlist-mode tabulated-list-mode "empv-Playlist"
   "Major mode for managing empv playlist."
   (empv-playlist--setup-columns)
-  (add-hook 'kill-buffer-hook #'empv-playlist--on-buffer-kill nil t))
+  (add-hook 'kill-buffer-hook #'empv-playlist--on-buffer-kill nil t)
+  (add-hook 'focus-in-hook #'empv-playlist--handle-focus-change nil t))
 
 ;;;; Setup
 
@@ -3143,6 +3521,12 @@ When ASK-SYNC is non-nil and `empv-playlist-sort-sync-to-mpv' is nil, ask user."
 (add-hook 'kill-emacs-hook #'empv--save-resume-state)
 (unless (advice-member-p #'empv-playlist--tabulated-list-col-sort-around 'tabulated-list-col-sort)
   (advice-add 'tabulated-list-col-sort :around #'empv-playlist--tabulated-list-col-sort-around))
+
+(defun empv-playlist--handle-focus-change ()
+  "Refresh and repair playlist buffer on focus gain.
+Designed to be called from a buffer-local `focus-in-hook'."
+  (when (eq major-mode 'empv-playlist-mode)
+    (empv-playlist-refresh)))
 
 ;;;; Interactive Functions
 
@@ -3175,11 +3559,9 @@ URI might be a string or a list of strings."
     (empv--dbg "Starting MPV.")
     (apply #'empv--make-process uris)
     (empv--make-network-process)
-    (empv-observe 'metadata #'empv--handle-metadata-change)
-    (empv-observe 'chapter-metadata #'empv--handle-metadata-change)
-    (empv-observe 'pause #'empv--set-player-state)
-    (empv-observe 'paused-for-cache #'empv--set-player-state)
-    (empv-observe 'playlist-count #'empv--set-player-state)
+    (pcase-dolist (`(,prop . ,handler) empv--core-observers)
+      (empv-observe prop handler))
+    (empv-event 'file-loaded #'empv--video-one-shot-on-file-loaded)
     (run-hooks 'empv-init-hook)))
 
 ;;;###autoload
@@ -3306,57 +3688,59 @@ see `empv-base-directory'."
                          playlist-raw))))
     (if (not playlist)
         (call-interactively #'empv-play)
-      (let ((target-index (empv--resume-state-target-index state playlist)))
-        (empv-play playlist)
-        ;; Wait briefly so mpv receives appended items before jumping index.
+      (let ((target-index (empv--resume-state-target-index state playlist))
+            (saved-loop-file (alist-get 'loop-file state))
+            (saved-loop-playlist (alist-get 'loop-playlist state))
+            (saved-random-mode (alist-get 'random-mode state)))
+        (setq empv-playlist-random-mode (eq saved-random-mode t))
+        (empv--replace-playlist-from-list playlist)
+        ;; Wait briefly so mpv receives playlist replacement before jumping index.
         (run-with-timer
          0.2 nil
-         (lambda (index)
+         (lambda (index loop-file loop-playlist)
            (when (and (numberp index) (>= index 0))
              (empv--cmd 'set_property `(playlist-pos ,index)))
+           (when loop-file
+             (empv--cmd 'set_property `(loop-file ,loop-file)))
+           (when loop-playlist
+             (empv--cmd 'set_property `(loop-playlist ,loop-playlist)))
            (empv--cmd 'set_property '(pause :json-false))
            (empv-playlist--refresh-soon-if-visible))
-         target-index)
+         target-index saved-loop-file saved-loop-playlist)
         (empv--display-event
          "Resumed saved session (%d items, item %d)"
          (length playlist)
          (1+ target-index))))))
 
 ;;;###autoload
-(defun empv-pause ()
-  "Pause the playback."
-  (interactive)
-  (empv--cmd 'set_property '(pause t)))
+(empv-defcmd empv-pause set_property '(pause t) "Pause the playback.")
 
 ;;;###autoload
-(defun empv-toggle ()
+(empv-defcmd empv-toggle cycle '(pause)
   "Toggle the playback."
-  (interactive)
-  (empv--transform-property 'pause
-    (lambda (it)
-      (pcase it
-        ('t :json-false)
-        (_ t)))))
+  :refresh-runtime t)
 
 ;;;###autoload
-(defun empv-current-loop-on ()
+(empv-defcmd empv-current-loop-on
+    (('set_property '(loop-playlist no))
+     ('set_property '(loop-file inf)))
+  nil
   "Turn on loop for current file."
-  (interactive)
-  (empv--cmd 'set_property '(loop-file inf))
-  (empv--display-event "↻ File loop on."))
+  :msg "↻ File loop on.")
 
 ;;;###autoload
-(defun empv-current-loop-off ()
+(empv-defcmd empv-current-loop-off set_property '(loop-file no)
   "Turn off loop for current file."
-  (interactive)
-  (empv--cmd 'set_property '(loop-file no))
-  (empv--display-event "File loop off."))
+  :msg "File loop off.")
 
 (defun empv-toggle-current-loop ()
   "Turn on or off the loop for current file."
   (interactive)
-  (empv--transform-property 'loop-file
-    (lambda (it) (if (equal it "inf") 'no 'inf))))
+  (empv--let-properties '(loop-file)
+    (if (equal .loop-file "inf")
+        (empv--cmd 'set_property '(loop-file no))
+      (empv--cmd 'set_property '(loop-playlist no))
+      (empv--cmd 'set_property '(loop-file inf)))))
 
 ;;;###autoload
 (defun empv-volume-up ()
@@ -3382,6 +3766,11 @@ see `empv-base-directory'."
         (max 0 (min (or .volume-max 100) (floor (read-number (format "Volume (0-%s, current %s): " (floor (or .volume-max 100)) (floor current))))))))))
 
 ;;;###autoload
+(empv-defcmd empv-toggle-mute cycle '(mute)
+  "Toggle mute state."
+  :refresh-runtime t)
+
+;;;###autoload
 (defun empv-set-playback-speed ()
   "Set the exact playback speed."
   (interactive)
@@ -3390,16 +3779,14 @@ see `empv-base-directory'."
       (read-string (format "Speed (current %s): " speed)))))
 
 ;;;###autoload
-(defun empv-playback-speed-down ()
+(empv-defcmd empv-playback-speed-down add '(speed -0.25)
   "Lower the playback speed by `0.25'."
-  (interactive)
-  (empv--transform-property 'speed (apply-partially #'+ -0.25)))
+  :refresh-runtime t)
 
 ;;;###autoload
-(defun empv-playback-speed-up ()
+(empv-defcmd empv-playback-speed-up add '(speed 0.25)
   "Increase the playback speed by `0.25'."
-  (interactive)
-  (empv--transform-property 'speed (apply-partially #'+ 0.25)))
+  :refresh-runtime t)
 
 ;;;###autoload
 (defun empv-toggle-video ()
@@ -3407,45 +3794,34 @@ see `empv-base-directory'."
 You can press \"_\" to hide it again when you are focused on
 MPV."
   (interactive)
-  (empv--transform-property 'video
-    (lambda (it)
-      (pcase it
-        (1 0)
-        (_ (empv--cmd 'set_property '(force-window immediate))
-           1))))
-  (empv--cmd 'set_property '(force-window no)))
+  (empv--cmd
+   'get_property 'vid
+     (if (or (eq it :json-false)
+             (equal it "no")
+             (equal it 0))
+         (progn
+           (empv--cmd 'set_property '(force-window immediate))
+           (empv--cmd 'set_property '(vid auto)))
+     (empv--cmd 'set_property '(vid no))
+     (empv--cmd 'set_property '(force-window no)))))
 
 ;;;###autoload
 (defun empv-exit ()
   "Shut down mpv."
   (interactive)
   (empv--save-resume-state)
-  (when empv--process
-    (setq empv--process (delete-process empv--process)))
-  (when empv--network-process
-    (setq empv--network-process (delete-process empv--network-process)))
-  (setq empv--callback-table (make-hash-table :test 'equal))
-  (setq empv--media-title-cache (make-hash-table :test 'equal))
-  (setq empv-playlist--observers-registered nil)
-  (setq empv-playlist--runtime-observed-properties nil)
+  (dolist (variable '(empv--process empv--network-process))
+    (when-let ((process (symbol-value variable)))
+      (set variable (delete-process process))))
+  (setq empv--callback-table (make-hash-table :test 'equal)
+        empv--media-title-cache (make-hash-table :test 'equal))
+  (clrhash empv-playlist--runtime-observer-callbacks)
   (empv-playlist-stop-fetch-workers t)
   (when (timerp empv-playlist--runtime-refresh-timer)
     (cancel-timer empv-playlist--runtime-refresh-timer))
-  (setq empv-playlist--runtime-refresh-timer nil)
-  (setq empv-playlist--last-runtime-info nil)
-  (setq empv-playlist--runtime-pending-updates nil)
-  (setq empv-playlist--duration-summary-cache nil)
-  (setq empv-playlist--duration-summary-dirty t)
-  (setq empv-playlist--column-layout-signature nil)
-  (setq empv-playlist--sort-column nil)
-  (setq empv-playlist--sort-direction 'asc)
-  (setq empv-playlist--marked-ids nil)
-  (setq empv-playlist--filter-text nil)
+  (dolist (binding empv--exit-reset-variables)
+    (set (car binding) (cdr binding)))
   (empv-playlist--invalidate-visible-cache)
-  (setq empv-playlist-random-mode nil)
-  (setq empv-playlist--fetch-paused nil)
-  (setq empv-playlist--fetch-total 0)
-  (setq empv-playlist--fetch-done 0)
   (when-let ((buf (get-buffer empv-playlist-buffer-name)))
     (with-current-buffer buf
       (setq header-line-format nil)))
@@ -3454,8 +3830,7 @@ MPV."
   (when empv-playlist--metadata-db
     (ignore-errors
       (sqlite-close empv-playlist--metadata-db))
-    (setq empv-playlist--metadata-db nil))
-  (setq empv-playlist--metadata-db-disabled nil))
+    (setq empv-playlist--metadata-db nil)))
 
 ;;;###autoload
 (defun empv-save-and-exit ()
@@ -3594,32 +3969,29 @@ When PLAY-NOW? is non-nil, jump to the first inserted URI immediately."
 (defun empv-playlist-next ()
   "Play next in the playlist."
   (interactive)
+  (when (numberp empv--video-one-shot-source-pos)
+    (setq empv--video-one-shot-source-pos nil)
+    (setq empv--video-one-shot-source-path nil)
+    (empv--disable-video-output))
   (if empv-playlist-random-mode
       (empv-playlist--play-random-next)
     (empv--cmd 'playlist-next))
   (empv-playlist--refresh-soon-if-visible))
 
 ;;;###autoload
-(defun empv-playlist-prev ()
+(empv-defcmd empv-playlist-prev playlist-prev nil
   "Play previous in the playlist."
-  (interactive)
-  (empv--cmd 'playlist-prev)
-  (empv-playlist--refresh-soon-if-visible))
+  :refresh t)
 
 ;;;###autoload
-(defun empv-playlist-clear ()
+(empv-defcmd empv-playlist-clear playlist-clear nil
   "Clear the current playlist."
-  (interactive)
-  (empv--cmd 'playlist-clear)
-  (empv--display-event "Playlist cleared."))
+  :msg "Playlist cleared.")
 
 ;;;###autoload
-(defun empv-playlist-shuffle ()
+(empv-defcmd empv-playlist-shuffle playlist-shuffle nil
   "Shuffle the current playlist order once."
-  (interactive)
-  (empv--cmd 'playlist-shuffle)
-  (empv-playlist--refresh-soon-if-visible)
-  (empv--display-event "Playlist shuffled."))
+  :refresh t :msg "Playlist shuffled.")
 
 (defun empv-playlist-toggle-random-mode ()
   "Toggle random mode for `empv-playlist-next'."
@@ -3637,24 +4009,39 @@ When PLAY-NOW? is non-nil, jump to the first inserted URI immediately."
    (empv-playlist-play item)))
 
 ;;;###autoload
-(defun empv-playlist-loop-on ()
-  "Turn on loop for playlist."
+(defun empv-playlist-select-video ()
+  "Select a playlist entry, play it and force video mode on."
   (interactive)
-  (empv--cmd 'set_property '(loop-playlist inf))
-  (empv--display-event "↻ Playlist loop on."))
+  (empv--playlist-select-item-and
+   (let* ((id (empv-playlist--parse-number (alist-get 'index item)))
+          (path (alist-get 'filename item)))
+     (setq empv--video-one-shot-source-pos (and (numberp id) id))
+     (setq empv--video-one-shot-source-path (and (stringp path) path)))
+   (setq empv--video-one-shot-force-vid-auto-once t)
+   (empv--with-video-enabled
+    (empv-playlist-play item))))
 
 ;;;###autoload
-(defun empv-playlist-loop-off ()
+(empv-defcmd empv-playlist-loop-on
+    (('set_property '(loop-file no))
+     ('set_property '(loop-playlist inf)))
+  nil
+  "Turn on loop for playlist."
+  :msg "↻ Playlist loop on.")
+
+;;;###autoload
+(empv-defcmd empv-playlist-loop-off set_property '(loop-playlist no)
   "Turn off loop for playlist."
-  (interactive)
-  (empv--cmd 'set_property '(loop-playlist no))
-  (empv--display-event "Playlist loop off."))
+  :msg "Playlist loop off.")
 
 (defun empv-toggle-playlist-loop ()
   "Turn on or off the loop for current file."
   (interactive)
-  (empv--transform-property 'loop-playlist
-    (lambda (it) (if (equal it "inf") 'no 'inf))))
+  (empv--let-properties '(loop-playlist)
+    (if (equal .loop-playlist "inf")
+        (empv--cmd 'set_property '(loop-playlist no))
+      (empv--cmd 'set_property '(loop-file no))
+      (empv--cmd 'set_property '(loop-playlist inf)))))
 
 ;;;###autoload
 (defun empv-playlist-save-to-file (&optional filename)
@@ -3755,16 +4142,26 @@ If ARG is non-nil, also copy title to `kill-ring'."
       (empv--display-event "URI copied: %s" (empv--clean-uri .path))
       (kill-new (empv--clean-uri .path)))))
 
-;;;; Interactive - Chapters
-(defun empv-chapter-prev ()
-  "Seek to previous chapter in current media file."
+(defun empv-get-current-path ()
+  "Return the path of the currently playing item."
   (interactive)
-  (empv--transform-property 'chapter #'1-))
+  (let ((path (when (empv--running?)
+                (condition-case nil
+                    (empv--clean-uri (empv--send-command-sync '("get_property" "path") nil nil))
+                  (error nil)))))
+    (when (called-interactively-p 'interactive)
+      (let ((empv-display-events t))
+        (if path
+            (empv--display-event "%s" path)
+          (empv--display-event "Nothing is playing"))))
+    path))
 
-(defun empv-chapter-next ()
-  "Seek to next chapter in current media file."
-  (interactive)
-  (empv--transform-property 'chapter #'1+))
+;;;; Interactive - Chapters
+(empv-defcmd empv-chapter-prev add '(chapter -1)
+  "Seek to previous chapter in current media file.")
+
+(empv-defcmd empv-chapter-next add '(chapter 1)
+  "Seek to next chapter in current media file.")
 
 (defun empv-chapter-select ()
   "Select a chapter to seek in current media file."
@@ -3821,26 +4218,11 @@ When ffprobe is unavailable, update title/artist by filename rules."
                (setq skipped (1+ skipped))
                (empv--dbg "Skip DB row `%s`: missing last_path" basename))
               (t
-               (let* ((probe-file last-path)
-                      (existing (empv-playlist--db-get probe-file))
-                      (existing-info (and existing (plist-get existing :info)))
-                      (probed (and ffprobe-available
-                                   (file-exists-p probe-file)
-                                   (empv-playlist--probe-with-ffprobe probe-file)))
-                      (fallback (and (not probed)
-                                     (empv-playlist--parse-info-from-filename
-                                      (file-name-nondirectory probe-file))))
-                      (incoming (or (and probed (plist-get probed :info))
-                                    fallback)))
-                 (cond
-                  ((not incoming)
-                   (setq skipped (1+ skipped)))
-                  (t
-                   (let ((info (empv-playlist--merge-entry-info existing-info incoming)))
-                     (puthash probe-file info empv-playlist-metadata-cache)
-                     (if (empv-playlist--db-upsert probe-file info (and probed (plist-get probed :json)) db)
-                         (setq updated (1+ updated))
-                       (setq failed (1+ failed)))))))))))))
+               (pcase (empv-playlist--metadata-reconcile-one
+                       last-path ffprobe-available db)
+                 ('updated (setq updated (1+ updated)))
+                 ('failed (setq failed (1+ failed)))
+                 (_ (setq skipped (1+ skipped))))))))))
       (empv--display-event
        "Metadata DB updated: %d updated, %d skipped, %d failed, cleanup removed %d"
        updated skipped failed (alist-get 'removed cleanup 0))
@@ -3860,29 +4242,139 @@ When ffprobe is unavailable, update title/artist by filename rules."
       (empv-playlist--fetch-next-worker))
   (empv-playlist--update-header-line))
 
-(defun empv-playlist-toggle-pause ()
+(empv-defcmd empv-playlist-toggle-pause cycle '(pause)
   "Toggle playback pause from `empv-playlist-mode'."
-  (interactive)
-  ;; Use mpv-side toggle directly so playlist view does not depend on
-  ;; an extra get_property roundtrip before pause state changes.
-  (empv--cmd 'cycle '(pause))
-  (empv-playlist--runtime-refresh-soon-if-visible))
+  :refresh-runtime t)
+
+(defun empv-playlist--current-tabulated-id ()
+  "Return current `tabulated-list-mode' entry id."
+  (funcall (symbol-function 'tabulated-list-get-id)))
+
+(defun empv-playlist--row-id-at-point (&optional error-if-missing)
+  "Return numeric playlist row id at point.
+When ERROR-IF-MISSING is non-nil, signal a `user-error'."
+  (let ((id (empv-playlist--current-tabulated-id)))
+    (cond
+     ((numberp id) id)
+     (error-if-missing
+      (user-error "No playlist item at point")))))
+
+(defun empv-playlist--set-marked-at-point (marked)
+  "Mark or unmark the playlist row at point according to MARKED."
+  (when-let ((id (empv-playlist--row-id-at-point)))
+    (if marked
+        (cl-pushnew id empv-playlist--marked-ids :test #'eql)
+      (setq empv-playlist--marked-ids (delq id empv-playlist--marked-ids)))
+    (when (empv-playlist--set-row-marked id marked)
+      (empv-playlist--soft-refresh))
+    (forward-line 1)))
+
+(defun empv-playlist--prepare-one-shot-video (id &optional source-path)
+  "Prime one-shot video replay state for playlist entry ID."
+  (setq empv--video-one-shot-force-vid-auto-once t
+        empv--video-one-shot-source-pos id
+        empv--video-one-shot-source-path
+        (or source-path
+            (and (numberp id) (gethash id empv-playlist--id-to-file)))))
+
+(defun empv-playlist--switch-to-index-as-video (id &optional time-pos)
+  "Play playlist entry ID in video mode, optionally seek to TIME-POS."
+  (empv-playlist--prepare-one-shot-video id)
+  (empv--with-video-enabled
+   (empv--cmd
+    'set_property `(playlist-pos ,id)
+    (empv--cmd 'set_property '(vid auto))
+    (when (numberp time-pos)
+      (empv--cmd 'seek `(,time-pos "absolute")))
+    (empv-playlist--refresh-soon-if-visible))))
 
 (defun empv-playlist-play-at-point ()
   "Play the item at point in the playlist buffer."
   (interactive)
-  (let ((id (tabulated-list-get-id)))
-    (when id
-      (empv--cmd 'set_property `(playlist-pos ,id))
-      (empv-playlist--refresh-soon-if-visible))))
+  (when-let ((id (empv-playlist--row-id-at-point)))
+    (empv--cmd 'set_property `(playlist-pos ,id))
+    (empv-playlist--refresh-soon-if-visible)))
+
+;;;###autoload
+(defun empv-playlist-current-play-as-video ()
+  "Replay current track as video from current position."
+  (interactive)
+  (empv--let-properties '(playlist-pos time-pos path)
+    (let ((id (empv-playlist--parse-number .playlist-pos))
+          (position (and (numberp .time-pos) .time-pos))
+          (source-path (and (stringp .path) .path)))
+      (unless (and (numberp id) (>= id 0))
+        (user-error "No current track is playing"))
+      (empv-playlist--prepare-one-shot-video id source-path)
+      (empv--with-video-enabled
+       ;; Use explicit restart to force unloading/reloading current entry,
+       ;; otherwise setting the same playlist-pos can be a no-op.
+       (empv--cmd 'playlist-play-index "current"
+         (empv--cmd 'set_property '(vid auto))
+         (when (numberp position)
+           (empv--cmd 'seek `(,position "absolute")))
+         (empv-playlist--refresh-soon-if-visible))))))
+
+;;;###autoload
+(defun empv-playlist-play-at-point-as-video ()
+  "Play the item at point in video mode."
+  (interactive)
+  (empv-playlist--switch-to-index-as-video
+   (empv-playlist--row-id-at-point t)))
+
+(defun empv-playlist--jump-to-entry (target-buffer entry-id &optional silent retries)
+  "Jump to ENTRY-ID in TARGET-BUFFER and center it.
+When SILENT is non-nil, suppress user messages.
+When RETRIES is positive, retry after a short delay if entry is not visible yet."
+  (if (not (buffer-live-p target-buffer))
+      nil
+    (with-current-buffer target-buffer
+      (if (not (eq major-mode 'empv-playlist-mode))
+          nil
+        (goto-char (point-min))
+        (let ((found nil))
+          (while (and (not found) (not (eobp)))
+            (when (equal (tabulated-list-get-id) entry-id)
+              (setq found t))
+            (unless found
+              (forward-line 1)))
+          (if found
+              (progn
+                (beginning-of-line)
+                (recenter)
+                t)
+            (if (and (integerp retries) (> retries 0))
+                (progn
+                  (run-with-timer
+                   0.05 nil
+                   #'empv-playlist--jump-to-entry
+                   target-buffer entry-id silent (1- retries))
+                  nil)
+              (unless silent
+                (message "empv: Current entry is not visible in this view"))
+              nil)))))))
+
+(defun empv-playlist-jump-to-current (&optional silent retries)
+  "Jump to currently playing playlist entry and center it.
+When SILENT is non-nil, suppress user messages.
+When RETRIES is positive, retry if entry is not visible yet."
+  (interactive)
+  (let ((target-buffer (current-buffer)))
+    (empv--let-properties '(playlist-pos)
+      (let ((current-pos (empv-playlist--parse-number .playlist-pos)))
+        (with-current-buffer target-buffer
+          (if (not (and (numberp current-pos) (>= current-pos 0)))
+              (unless silent
+                (message "empv: No current playlist entry"))
+            (empv-playlist--jump-to-entry
+             target-buffer current-pos silent (or retries 0))))))))
 
 (defun empv-playlist-delete-at-point ()
   "Remove the item at point from the playlist."
   (interactive)
-  (let ((id (tabulated-list-get-id)))
-    (when id
-      (empv--cmd 'playlist-remove id)
-      (empv-playlist-refresh))))
+  (when-let ((id (empv-playlist--row-id-at-point)))
+    (empv--cmd 'playlist-remove id)
+    (empv-playlist-refresh)))
 
 (defun empv-playlist-filter (&optional query)
   "Filter visible playlist rows by QUERY."
@@ -3912,23 +4404,12 @@ When ffprobe is unavailable, update title/artist by filename rules."
 (defun empv-playlist-mark-at-point ()
   "Mark playlist row at point."
   (interactive)
-  (let ((id (tabulated-list-get-id)))
-    (when (numberp id)
-      (unless (memq id empv-playlist--marked-ids)
-        (push id empv-playlist--marked-ids))
-      (when (empv-playlist--set-row-marked id t)
-        (empv-playlist--soft-refresh))
-      (forward-line 1))))
+  (empv-playlist--set-marked-at-point t))
 
 (defun empv-playlist-unmark-at-point ()
   "Unmark playlist row at point."
   (interactive)
-  (let ((id (tabulated-list-get-id)))
-    (when (numberp id)
-      (setq empv-playlist--marked-ids (delq id empv-playlist--marked-ids))
-      (when (empv-playlist--set-row-marked id nil)
-        (empv-playlist--soft-refresh))
-      (forward-line 1))))
+  (empv-playlist--set-marked-at-point nil))
 
 (defun empv-playlist-unmark-all ()
   "Clear all marks in playlist buffer."
@@ -4032,131 +4513,172 @@ With prefix argument ASK-SYNC, ask whether to sync sorting to mpv."
            (target-index (1- (max 1 (min len target-1-based)))))
       (empv-playlist--manual-move-to-index target-index))))
 
-;;;###autoload
+(defun empv-playlist--refresh-init-state (columns)
+  "Initialize playlist refresh state for COLUMNS.
+Return marked id lookup table."
+  (let ((marked-id-set (make-hash-table :test 'eql)))
+    (dolist (marked-id empv-playlist--marked-ids)
+      (puthash marked-id t marked-id-set))
+    (setq empv-playlist--active-columns columns)
+    (setq empv-playlist--column-index-map (make-hash-table :test 'eq))
+    (cl-loop for column in columns
+             for index from 0
+             do (puthash column index empv-playlist--column-index-map))
+    (clrhash empv-playlist--file-to-vec)
+    (clrhash empv-playlist--file-to-info)
+    (clrhash empv-playlist--id-to-file)
+    (clrhash empv-playlist--probe-file-to-files)
+    marked-id-set))
+
+(defun empv-playlist--entry-build-data (item idx playlist-pos marked-id-set)
+  "Return persistent row info and transient build metadata for playlist ITEM at IDX."
+  (let* ((file (alist-get 'filename item))
+         (path-metadata (empv--extract-empv-metadata-from-path file))
+         (clean-file (plist-get path-metadata :uri))
+         (base-name (file-name-nondirectory (or clean-file file)))
+         (probe-file (empv-playlist--probe-file file clean-file))
+         (cached-info (and probe-file (empv-playlist--get-cached-info probe-file)))
+         (cached-title (alist-get 'title cached-info))
+         (cached-artist (alist-get 'artist cached-info))
+         (cached-album (alist-get 'album cached-info))
+         (cached-track (alist-get 'track cached-info))
+         (cached-duration (alist-get 'duration cached-info))
+         (parsed-from-name
+          (and (or (not cached-title)
+                   (not cached-artist))
+               (empv-playlist--parse-info-from-filename base-name)))
+         (parsed-title (alist-get 'title parsed-from-name))
+         (parsed-artist (alist-get 'artist parsed-from-name))
+         (item-duration (empv-playlist--parse-number (alist-get 'duration item)))
+         (duration (or cached-duration item-duration))
+         (track cached-track)
+         (item-current (alist-get 'current item))
+         (current (or (and (numberp playlist-pos)
+                           (>= playlist-pos 0)
+                           (= idx playlist-pos))
+                      item-current))
+         (fallback-title (empv-playlist--extract-magic-title file))
+         (info `((id . ,idx)
+                 (current . ,current)
+                 (marked . ,(gethash idx marked-id-set))
+                 (title . ,(or cached-title parsed-title fallback-title))
+                 (artist . ,(or cached-artist parsed-artist))
+                 (album . ,cached-album)
+                 (filename . ,base-name)
+                 (duration . ,duration)
+                 (track . ,track)
+                 (search-text . nil))))
+    (list :info info
+          :file file
+          :probe-file probe-file
+          :cached-info cached-info)))
+
+(defun empv-playlist--refresh-build-entry (item idx playlist-pos marked-id-set columns probe-file-file-seen)
+  "Build one playlist entry from ITEM at IDX and update lookup caches."
+  (let* ((build (empv-playlist--entry-build-data item idx playlist-pos marked-id-set))
+         (info (plist-get build :info))
+         (file (plist-get build :file))
+         (current (alist-get 'current info))
+         (probe-file (plist-get build :probe-file))
+         (face (if current empv-playlist-current-line-face nil))
+         (vec (make-vector (length columns) nil)))
+    (cl-loop for column in columns
+             for col-idx from 0
+             do (let ((text (empv-playlist--format-column-value column info)))
+                  (aset vec col-idx (empv-playlist--cell text face file))))
+    (puthash file vec empv-playlist--file-to-vec)
+    (puthash file info empv-playlist--file-to-info)
+    (puthash idx file empv-playlist--id-to-file)
+    (when probe-file
+      (let ((probe-file-key (cons probe-file file)))
+        (unless (gethash probe-file-key probe-file-file-seen)
+          (puthash probe-file-key t probe-file-file-seen)
+          (puthash probe-file
+                   (cons file (gethash probe-file empv-playlist--probe-file-to-files))
+                   empv-playlist--probe-file-to-files))))
+    (list :entry (list idx vec)
+          :file file
+          :probe-file probe-file
+          :cached-info (plist-get build :cached-info))))
+
+(defun empv-playlist--refresh-finalize (new-entries queue runtime runtime-apply-keys path metadata duration start-time columns)
+  "Finalize playlist refresh with NEW-ENTRIES and probe QUEUE."
+  (setq empv-playlist--marked-ids
+        (seq-filter (lambda (id) (gethash id empv-playlist--id-to-file))
+                    empv-playlist--marked-ids))
+  (setq empv-playlist--entries-cache (nreverse new-entries))
+  (empv-playlist--invalidate-visible-cache)
+  (setq empv-playlist--fetch-queue (nreverse queue))
+  (empv-playlist--fetch-progress-reset (length empv-playlist--fetch-queue))
+  (setq empv-playlist--duration-summary-dirty t)
+  (empv-playlist--apply-sort-if-needed)
+  (empv-playlist--render-entries)
+  (empv-playlist--sync-current-metadata path metadata duration)
+  (empv-playlist--apply-runtime-state runtime runtime-apply-keys)
+  (empv-playlist--fetch-next-worker)
+  (empv-playlist--profile-log 'full-refresh start-time
+                              :entries (length empv-playlist--entries-cache)
+                              :queued (length empv-playlist--fetch-queue)
+                              :columns columns))
+
 (defun empv-playlist-refresh ()
   "Rebuild playlist view entries and schedule metadata fetch."
   (interactive)
-  (empv-playlist--ensure-observers)
-  (setq empv-playlist--runtime-pending-updates nil)
-  (let* ((start-time (float-time))
+  (let* ((buf (get-buffer empv-playlist-buffer-name))
+         (start-time (float-time))
          (runtime-query-properties (empv-playlist--runtime-query-properties-for-playlist-view))
+         (runtime-apply-keys (delete-dups
+                              (append '(playlist-pos)
+                                      runtime-query-properties)))
          (props (delete-dups
                  (append '(playlist path metadata playlist-pos)
                          runtime-query-properties)))
          (ffprobe-available (empv-playlist--ffprobe-available-p)))
+    (when buf
+      (with-current-buffer buf
+        ;; Mode Guard: Ensure we are still in the correct mode.
+        (unless (eq major-mode 'empv-playlist-mode)
+          (empv-playlist-mode))
+        ;; Cleanup transient: If a menu was left open, it might block keys.
+        (when (and (featurep 'transient)
+                   (fboundp 'transient--prefix))
+          (when (transient-prefix-p (transient--prefix))
+            (transient-quit-all)))
+        ;; Loading feedback
+        (when (= (buffer-size) 0)
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert "Loading playlist entries from mpv...")
+            (setq header-line-format "Loading...")))))
+    (empv-playlist--ensure-observers)
+    (setq empv-playlist--runtime-pending-updates nil)
     (empv--let-properties props
-    (let ((new-entries nil)
-          (q nil)
-          (queued-probe-files (make-hash-table :test 'equal))
-          (probe-file-file-seen (make-hash-table :test 'equal))
-          (marked-id-set (make-hash-table :test 'eql))
-          (idx 0)
-          (columns (empv-playlist--active-columns-computed)))
-      (dolist (marked-id empv-playlist--marked-ids)
-        (puthash marked-id t marked-id-set))
-      (setq empv-playlist--active-columns columns)
-      (setq empv-playlist--column-index-map (make-hash-table :test 'eq))
-      (cl-loop for column in columns
-               for index from 0
-               do (puthash column index empv-playlist--column-index-map))
-      (clrhash empv-playlist--file-to-vec)
-      (clrhash empv-playlist--file-to-info)
-      (clrhash empv-playlist--id-to-file)
-      (clrhash empv-playlist--probe-file-to-files)
-      (dolist (item .playlist)
-        (let* ((file (alist-get 'filename item))
-               (clean-file (plist-get (empv--extract-empv-metadata-from-path file) :uri))
-               (base-name (file-name-nondirectory (or clean-file file)))
-               (probe-file (empv-playlist--probe-file file))
-               (cached-info (and probe-file (empv-playlist--get-cached-info probe-file)))
-               (cached-title (alist-get 'title cached-info))
-               (cached-artist (alist-get 'artist cached-info))
-               (cached-album (alist-get 'album cached-info))
-               (cached-track (alist-get 'track cached-info))
-               (cached-duration (alist-get 'duration cached-info))
-               (parsed-from-name
-                (and (or (not cached-title)
-                         (not cached-artist))
-                     (empv-playlist--parse-info-from-filename base-name)))
-               (parsed-title (alist-get 'title parsed-from-name))
-               (parsed-artist (alist-get 'artist parsed-from-name))
-               (item-duration (empv-playlist--parse-number (alist-get 'duration item)))
-               (duration (or cached-duration item-duration))
-               (track cached-track)
-               (item-current (alist-get 'current item))
-               (current (or (and (numberp .playlist-pos)
-                                 (>= .playlist-pos 0)
-                                 (= idx .playlist-pos))
-                            item-current))
-               (fallback-title (empv-playlist--extract-magic-title file))
-               (title (or cached-title
-                          parsed-title
-                          fallback-title))
-               (artist (or cached-artist parsed-artist))
-               (album cached-album)
-               (row-info `((id . ,idx)
-                           (current . ,current)
-                           (marked . ,(gethash idx marked-id-set))
-                           (title . ,title)
-                           (artist . ,artist)
-                           (album . ,album)
-                           (filename . ,base-name)
-                           (duration . ,duration)
-                           (track . ,track)
-                           (search-text . nil)))
-               (face (if current empv-playlist-current-line-face nil))
-               (vec (make-vector (length columns) nil)))
-          (cl-loop for column in columns
-                   for col-idx from 0
-                   do (let ((text (empv-playlist--format-column-value column row-info)))
-                        (aset vec col-idx (empv-playlist--cell text face file))))
-          (puthash file vec empv-playlist--file-to-vec)
-          (puthash file row-info empv-playlist--file-to-info)
-          (puthash idx file empv-playlist--id-to-file)
-          (when probe-file
-            (let ((probe-file-key (cons probe-file file)))
-              (unless (gethash probe-file-key probe-file-file-seen)
-                (puthash probe-file-key t probe-file-file-seen)
-                (puthash probe-file
-                         (cons file (gethash probe-file empv-playlist--probe-file-to-files))
-                         empv-playlist--probe-file-to-files))))
-          (push (list idx vec) new-entries)
-          (when (and ffprobe-available probe-file (not cached-info)
-                     (not (gethash probe-file queued-probe-files)))
-            (puthash probe-file t queued-probe-files)
-            (push (cons file probe-file) q))
-          (setq idx (1+ idx))))
-      (setq empv-playlist--marked-ids
-            (seq-filter (lambda (id) (gethash id empv-playlist--id-to-file))
-                        empv-playlist--marked-ids))
-      (setq empv-playlist--entries-cache (nreverse new-entries))
-      (empv-playlist--invalidate-visible-cache)
-      (setq empv-playlist--fetch-queue (nreverse q))
-      (empv-playlist--fetch-progress-reset (length empv-playlist--fetch-queue))
-      (setq empv-playlist--duration-summary-dirty t)
-      (empv-playlist--apply-sort-if-needed)
-      (empv-playlist--render-entries)
-      (empv-playlist--sync-current-metadata .path .metadata .duration)
-      (empv-playlist--apply-runtime-info .playlist-pos
-                                         .pause
-                                         .paused-for-cache
-                                         .time-pos
-                                         .duration
-                                         .percent-pos
-                                         .shuffle
-                                         .loop-playlist
-                                         .loop-file
-                                         .volume
-                                         .volume-max
-                                         .mute
-                                         (delete-dups
-                                          (append '(playlist-pos)
-                                                  runtime-query-properties)))
-              (empv-playlist--fetch-next-worker)
-              (empv-playlist--profile-log 'full-refresh start-time
-                                          :entries (length empv-playlist--entries-cache)
-                                          :queued (length empv-playlist--fetch-queue)
-                                          :columns columns)))))
+      (let* ((columns (empv-playlist--active-columns-computed))
+             (marked-id-set (empv-playlist--refresh-init-state columns))
+             (new-entries nil)
+             (q nil)
+             (queued-probe-files (make-hash-table :test 'equal))
+             (probe-file-file-seen (make-hash-table :test 'equal))
+             (idx 0)
+             (runtime (empv-playlist--runtime-from-values
+                       .playlist-pos .pause .paused-for-cache .time-pos .duration .percent-pos
+                       .shuffle .loop-playlist .loop-file .volume .volume-max .mute)))
+        (dolist (item .playlist)
+          (let* ((built (empv-playlist--refresh-build-entry
+                         item idx .playlist-pos marked-id-set columns probe-file-file-seen))
+                 (file (plist-get built :file))
+                 (probe-file (plist-get built :probe-file))
+                 (cached-info (plist-get built :cached-info)))
+            (push (plist-get built :entry) new-entries)
+            (when (and ffprobe-available probe-file (not cached-info)
+                       (not (gethash probe-file queued-probe-files)))
+              (puthash probe-file t queued-probe-files)
+              (push (cons file probe-file) q))
+            (setq idx (1+ idx))))
+        (empv-playlist--refresh-finalize
+         new-entries q runtime runtime-apply-keys
+         .path .metadata .duration
+         start-time columns)))))
 
 ;;;###autoload
 (defun empv-playlist-view ()
@@ -4170,7 +4692,8 @@ With prefix argument ASK-SYNC, ask whether to sync sorting to mpv."
     (with-current-buffer buf
       (unless (eq major-mode 'empv-playlist-mode)
         (empv-playlist-mode))
-      (empv-playlist-refresh))))
+      (empv-playlist-refresh)
+      (empv-playlist-jump-to-current t 20))))
 
 ;;;; Aliases
 (defalias 'empv-file-loop-on #'empv-current-loop-on)

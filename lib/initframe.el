@@ -1,5 +1,19 @@
 ;;; lib/initframe.el -*- lexical-binding: t; -*-
 
+(defun initframe-get-parent-directory-name ()
+  "获取当前编辑 buffer 的父目录名"
+  (format "%s" (file-name-nondirectory (directory-file-name default-directory))))
+;;;###autoload
+(defun initframe-title-style (name)
+  "`name' tilte 的前缀，优先使用项目名作为结尾，如果项目名不可用将使用父目录结尾"
+  (let ((prj-name (and (fboundp 'projectile-project-name)
+                      (projectile-project-name))))
+    (concat name "- %b"
+            (if (and prj-name (not (string= "-" prj-name)))
+                (format " - [P:%s]" prj-name)
+              (format " - [D:%s]" (initframe-get-parent-directory-name))))))
+
+
 ;;;###autoload
 (defun initframe-get-display-info (&optional name)
   "获取 emacs 所在显示器大小，当 `NAME' 为 width 表示获取 width，
@@ -51,18 +65,42 @@
   "构建一个有 my-client 属性的 frame。`Params' frame 的额外属性。"
   (make-frame (append `((,initframe-client-param . t)) params)))
 
-(defun initframe-frame-is-client-frame-p (&optional frame)
-  "Return t 如果当前 frame 就是 Emacs-Client"
-  (string-prefix-p initframe-client-frame-prefix-name
-                   (frame-parameter (or frame (selected-frame)) 'name)))
-(defun initframe-client-frame-is-live-p ()
-  "判断是否存在以 EmacsClient 开头的 frame 存活。"
-  (if (and initframe-client-frame (frame-live-p initframe-client-frame))
-    initframe-client-frame
-    (setq initframe-client-frame (cl-find-if (lambda (f) (initframe-frame-is-client-frame-p f))
-                                             (frame-list)))
-    initframe-client-frame))
 
+
+
+(defun initframe-frame-client-p-by-param (&optional frame)
+  "优先用 my-client 参数判断是否 client frame。"
+  (frame-parameter (or frame (selected-frame)) initframe-client-param))
+
+(defun initframe-frame-name-prefix (&optional frame)
+  "提取 frame name 前缀（'-' 前部分），用于回写。"
+  (let* ((f (or frame (selected-frame)))
+         (name (frame-parameter f 'name)))
+    (when (and (stringp name) (> (length name) 0))
+      (car (split-string name " - " t)))))
+
+(defun initframe-restore-frame-name (frame &optional backup-prefix)
+  "根据 my-title-style + 备份前缀恢复 frame name。"
+  (with-selected-frame frame
+    (let* ((prefix (or backup-prefix
+                       (when (initframe-frame-client-p-by-param frame) "EmacsClient")
+                       "DoomEmacs"))
+           (new-title (initframe-title-style prefix)))
+      (set-frame-parameter frame 'name new-title))))
+
+(defun initframe-client-frame-is-live-p ()
+  "判断是否存在 client frame 存活。优先 my-client，其次 name 前缀。"
+  (if (and initframe-client-frame (frame-live-p initframe-client-frame))
+      initframe-client-frame
+    (setq initframe-client-frame
+          (cl-find-if
+           (lambda (f)
+             (or (initframe-frame-client-p-by-param f)
+                 (let ((n (frame-parameter f 'name)))
+                   (and (stringp n)
+                        (string-prefix-p initframe-client-frame-prefix-name n)))))
+           (frame-list)))
+    initframe-client-frame))
 
 ;;;###autoload
 (defun initframe-open-client-frame (&optional $file)
@@ -72,7 +110,13 @@
     (if frame
         (progn
           (select-frame-set-input-focus frame)
-          (with-selected-frame frame (set-frame-parameter frame 'name nil))
+          ;; 备份当前 name 前缀
+          ;; (let ((prefix-backup (initframe-frame-name-prefix frame)))
+          ;;   ;; 你的原逻辑：先清空（如果你确实需要）
+          ;;   (with-selected-frame frame
+          ;;     (set-frame-parameter frame 'name nil))
+          ;;      ;; 根据 my-title-style + 备份前缀恢复
+          ;;   (initframe-restore-frame-name frame prefix-backup))
           (when (and $file (file-exist-p $file))
             (with-selected-frame frame (find-file $file)))
           t)

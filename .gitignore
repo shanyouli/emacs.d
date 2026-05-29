@@ -17,3 +17,4 @@ filycheck_*.el
 /private.el
 /autoload/init-*.el
 /autoload/tsort-tab.el
+/.agent-shell/

@@ -475,21 +475,6 @@ ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默�
 ;;; autoload/init-common.el -*- lexical-binding: t; -*-
 <<init-common>>
 #+end_src
-- 提供我习惯的标题命令风格
-#+begin_src emacs-lisp
-(defun my-get-parent-directory-name ()
-  "获取当前编辑 buffer 的父目录名"
-  (format "%s" (file-name-nondirectory (directory-file-name default-directory))))
-;;;###autoload
-(defun my-title-style (name)
-  "`name' tilte 的前缀，优先使用项目名作为结尾，如果项目名不可用将使用父目录结尾"
-  (let ((prj-name (and (fboundp 'projectile-project-name)
-                      (projectile-project-name))))
-    (concat name "- %b"
-            (if (and prj-name (not (string= "-" prj-name)))
-                (format " - [P:%s]" prj-name)
-              (format " - [D:%s]" (my-get-parent-directory-name))))))
-#+end_src
 - 获取 GUI 窗口数量
 #+begin_src emacs-lisp
 ;;;###autoload
@@ -702,6 +687,108 @@ path the new root of the generated path."
         (message "lsp-mode 与默认后端一致，不做更改")
       (my/lsp--switch-backend target))))
 
+#+end_src
+- 给某个文件的所有文件添加数字排序
+#+begin_src emacs-lisp
+(defun rename-files-by-rule
+    (dir
+     &optional
+     ext
+     sort-type
+     order)
+  "Rename files in DIR grouped by extension and indexed."
+
+  (interactive
+   (list
+    (read-directory-name "Directory: ")
+
+    (let* ((files (directory-files default-directory nil "^[^.].*"))
+           (exts  (delete-dups (delq nil (mapcar #'file-name-extension files))))
+           (in    (completing-read "Extension (empty=all): " exts nil nil)))
+      (unless (string-empty-p in) in))))
+
+  (let* ((files
+          (cl-remove-if
+           #'file-directory-p
+           (directory-files dir t "^[^.].*")))
+
+         (groups (make-hash-table :test #'equal))
+
+         ;; normalize sort-type
+         (type
+          (if (memq sort-type '(name atime ctime mtime))
+              sort-type
+            'name))
+
+         ;; comparator (your pattern)
+         (cmp
+          (pcase type
+
+            ('name
+             (lambda (a b)
+               (string-lessp
+                (downcase (file-name-nondirectory a))
+                (downcase (file-name-nondirectory b)))))
+
+            ('mtime
+             (lambda (a b)
+               (time-less-p
+                (file-attribute-modification-time (file-attributes a))
+                (file-attribute-modification-time (file-attributes b)))))
+
+            ('ctime
+             (lambda (a b)
+               (time-less-p
+                (file-attribute-status-change-time (file-attributes a))
+                (file-attribute-status-change-time (file-attributes b)))))
+
+            (_
+             (lambda (a b)
+               (time-less-p
+                (file-attribute-access-time (file-attributes a))
+                (file-attribute-access-time (file-attributes b)))))))
+
+         ;; order wrapper (only once, outside sort)
+         (order-fn
+          (if order
+              (lambda (a b) (not (funcall cmp a b)))
+            cmp)))
+
+    ;; filter
+    (setq files
+          (if ext
+              (cl-remove-if-not
+               (lambda (f)
+                 (string-equal
+                  (downcase (or (file-name-extension f) ""))
+                  (downcase ext)))
+               files)
+            files))
+
+    ;; group
+    (dolist (f files)
+      (push f (gethash (or (file-name-extension f) "") groups)))
+
+    ;; process
+    (maphash
+     (lambda (_ext fs)
+
+       (setq fs (sort fs order-fn))
+
+       (let* ((count (length fs))
+              (width (length (number-to-string count)))
+              (fmt (concat "%0" (number-to-string width) "d"))
+              (i 1))
+
+         (dolist (f fs)
+           (let* ((dir-name (file-name-directory f))
+                  (name (file-name-nondirectory f))
+                  (new-name (format "%s.%s" (format fmt i) name))
+                  (target (expand-file-name new-name dir-name)))
+
+             (rename-file f target)
+             (setq i (1+ i))))))
+     groups)))
 #+end_src
 * cli.el 使用
 :PROPERTIES:
@@ -1276,7 +1363,6 @@ tasks."
 #+begin_src emacs-lisp
 (after! projectile
   (defalias 'doom-project-ignored-p 'my-project-ignored-p))
-
 #+end_src
 *** autoload 对应快捷按键
 #+begin_src emacs-lisp
@@ -1326,10 +1412,10 @@ tasks."
 
 (setq frame-title-format
       '(:eval (cond ((frame-parameter nil 'my-doom)
-                     (my-title-style "DoomEmacs"))
+                     (initframe-title-style "DoomEmacs"))
                ((frame-parameter nil 'my-client)
-                (my-title-style "EmacsClient"))
-               (t (my-title-style "DoomEmacs"))))
+                (initframe-title-style "EmacsClient"))
+               (t (initframe-title-style "DoomEmacs"))))
       icon-title-format t)
 
 (setq doom-fallback-buffer-name "► Doom"
@@ -1795,6 +1881,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 显示 "#232323" 对应的色彩
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! colorful-mode :built-in 'prefer)
+(package! rainbow-delimiters)
 #+end_src
 只在 prog-mode  中开启, 参考: [[https://github.com/seagle0128/.emacs.d/blob/master/lisp/init-highlight.el][.emacs.d/lisp/init-highlight.el at master · seagle0128/.emacs.d]]
 #+begin_src emacs-lisp
@@ -1804,6 +1891,9 @@ emacs 使用 C-x C-e 执行代码时，内联效果
   (setopt colorful-use-prefix t)
   (setopt colorful-prefix-string "")
   (setopt colorful-allow-mouse-clicks nil))
+
+(use-package! rainbow-delimiters
+  :hook ((emacs-lisp-mode-hook lisp-mode-hook fennel-mode) . rainbow-delimiters-mode))
 #+end_src
 ** 高亮关键字
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -2015,6 +2105,67 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
   :defer t
   :init (setq color-rg-mac-load-path-from-shell nil))
 #+end_src
+* AI
+** agent-shell
+一个通过 acp 服务来继承 AI agent 服务的工具
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! shell-maker)
+(package! acp)
+(package! agent-shell)
+#+end_src
+
+** chatpgt-shell
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! chatgpt-shell)
+#+end_src
+#+begin_src emacs-lisp
+(use-package!
+ chatgpt-shell
+ :commands (my/chatgpt-shell my/chatgpt-shell-switch)
+ :init
+ (map!
+  :leader
+  (:desc
+   "chatgpt" "oc" #'my/chatgpt-shell
+   :desc "chatgpt switch" "oC" #'my/chatgpt-shell-switch))
+ :config
+ (defun my/chatgpt-shell-switch ()
+   "Start a ChatGPT shell interactive command. base-url is
+`chatanywhere.com.cn' or `https://openkey.cloud'"
+   (interactive)
+   (if (string= chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn")
+       (setq
+        chatgpt-shell-openai-key
+        (lambda () (nth 0 (process-lines "gopass" "show" "www/faucet")))
+        chatgpt-shell-api-url-base "https://openkey.cloud"
+        chatgpt-shell-model-version "gpt-3.5-turbo-16k")
+     (setq
+      chatgpt-shell-openai-key
+      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
+      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
+      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
+   (dolist (buffer (buffer-list))
+     (with-current-buffer buffer
+       (when (string-equal (prin1-to-string major-mode) "chatgpt-shell-mode")
+         (kill-buffer buffer))))
+   (chatgpt-shell))
+
+ (defun my/chatgpt-shell ()
+   "Start a ChatGPT shell interactive command. base-url is `chatanywhere.com.cn'"
+   (interactive)
+   (when (string= chatgpt-shell-api-url-base "https://api.openai.com")
+     (setq chatgpt-shell-openai-key
+      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
+      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
+      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
+   (chatgpt-shell)))
+#+end_src
+
+** ai-code
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! ai-code)
+#+end_src
+
 * 工具
 ** common
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -2266,6 +2417,8 @@ matches case insensitively."
 #+begin_src emacs-lisp
 (when (modulep! :completion vertico)
   (after! vertico
+    ;; BUG: see@https://github.com/doomemacs/doomemacs/issues/8770
+    (unless (fboundp 'set-local) (require 'compat-31))
 ;; (run-with-idle-timer 0.4 nil (lambda () (setq vertico-count 10)))
     (setq vertico-count 10)
     ))
@@ -2923,52 +3076,6 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
   (setq kill-buffer-query-functions
         (remq 'process-kill-buffer-query-function kill-buffer-query-functions)))
 #+end_src
-** chatpgt-shell
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! chatgpt-shell)
-#+end_src
-#+begin_src emacs-lisp
-(use-package!
- chatgpt-shell
- :commands (my/chatgpt-shell my/chatgpt-shell-switch)
- :init
- (map!
-  :leader
-  (:desc
-   "chatgpt" "oc" #'my/chatgpt-shell
-   :desc "chatgpt switch" "oC" #'my/chatgpt-shell-switch))
- :config
- (defun my/chatgpt-shell-switch ()
-   "Start a ChatGPT shell interactive command. base-url is
-`chatanywhere.com.cn' or `https://openkey.cloud'"
-   (interactive)
-   (if (string= chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn")
-       (setq
-        chatgpt-shell-openai-key
-        (lambda () (nth 0 (process-lines "gopass" "show" "www/faucet")))
-        chatgpt-shell-api-url-base "https://openkey.cloud"
-        chatgpt-shell-model-version "gpt-3.5-turbo-16k")
-     (setq
-      chatgpt-shell-openai-key
-      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
-      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
-      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
-   (dolist (buffer (buffer-list))
-     (with-current-buffer buffer
-       (when (string-equal (prin1-to-string major-mode) "chatgpt-shell-mode")
-         (kill-buffer buffer))))
-   (chatgpt-shell))
-
- (defun my/chatgpt-shell ()
-   "Start a ChatGPT shell interactive command. base-url is `chatanywhere.com.cn'"
-   (interactive)
-   (when (string= chatgpt-shell-api-url-base "https://api.openai.com")
-     (setq chatgpt-shell-openai-key
-      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
-      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
-      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
-   (chatgpt-shell)))
-#+end_src
 ** easy-hugo
 =hugo=​的 emacs 管理工具
 #+begin_src emacs-lisp :tangle (if (executable-find "hugo") "packages.el" "no") :noweb-ref none
@@ -3486,10 +3593,27 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
     (simple-mpc-start-timer)))
 #+end_src
 *** empv
-#+begin_src emacs-lisp :tangle "packages.el"
-;; (package! empv :recipe (:host github :repo "isamert/empv.el"))
+#+begin_src emacs-lisp
+(use-package! empv
+  :defer t
+  :custom
+  (empv-playlist-header-prefixes '((status . ("󰐊" "󰏤" "󰓛"))
+                                   (progress . "󰦖")
+                                   (total-duration . "󰝚")
+                                   (volume . ("󰕾" "󰝟"))
+                                   (known-duration . "KD")
+                                   (scan-progress . "󱉶")))
+  (empv-playlist-header-items '(status
+                                progress
+                                total-duration
+                                volume))
+  (empv-playlist-header-playback-mode-labels '((normal . "󰷞")
+                                               (shuffle . "")
+                                               (single-loop . "󰎉")
+                                               (playlist-loop . "󰑐")))
+  :init
+  (after! evil (evil-set-initial-state 'empv-playlist-mode 'emacs)))
 #+end_src
-
 ** atomic-chrome
 在浏览器中使用 emacs 作为输入工具, 需要在客户端上安装对应插件如 [[https://github.com/fregante/GhostText][GhostText]]
 [[https://emacs-china.org/t/topic/2523][实用：请教怎样用 emacs 来编辑论坛的帖子 - Emacs-general - Emacs China]]
