@@ -848,7 +848,7 @@ cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! elog :recipe (:host github :repo "Kinneyzhang/elog" :depth 1))
 #+end_src
-#+begin_src emacs-lisp 
+#+begin_src emacs-lisp
 (use-package! elog
   :autoload elog-logger
   :init (setq my-logger (elog-logger :name "doomrc" :level 'info)))
@@ -1566,6 +1566,11 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 
 
 #+end_src
+- modus-theme 接管其它基于它的主题
+#+begin_src emacs-lisp
+(after! (:or modus-themes ef-themes)
+  (modus-themes-include-derivatives-mode +1))
+#+end_src
 *** [[https://github.com/redguardtoo/emacs.d/blob/182b37a488f3e091b0f5754f79e92421b1be6482/lisp/init-theme.el#L81][自动随机切换主题]]
 #+begin_src emacs-lisp
 (setq my-light-themes '(doom-solarized-light
@@ -1671,13 +1676,13 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
      ("ef"
       (custom-set-faces!
         ;; mini-echo
-        `(mini-echo-red :foreground ,(ef-themes-get-color-value 'red))
-        `(mini-echo-blue :foreground ,(ef-themes-get-color-value 'blue))
-        `(mini-echo-green :foreground ,(ef-themes-get-color-value 'green))
-        `(mini-echo-yellow :foreground ,(ef-themes-get-color-value 'yellow))
-        `(mini-echo-magenta :foreground ,(ef-themes-get-color-value 'magenta))
-        `(mini-echo-cyan :foreground ,(ef-themes-get-color-value 'cyan))
-        `(mini-echo-gray :foreground ,(ef-themes-get-color-value 'bg-graph-blue-1))))
+        `(mini-echo-red :foreground ,(modus-themes-get-color-value 'red))
+        `(mini-echo-blue :foreground ,(modus-themes-get-color-value 'blue))
+        `(mini-echo-green :foreground ,(modus-themes-get-color-value 'green))
+        `(mini-echo-yellow :foreground ,(modus-themes-get-color-value 'yellow))
+        `(mini-echo-magenta :foreground ,(modus-themes-get-color-value 'magenta))
+        `(mini-echo-cyan :foreground ,(modus-themes-get-color-value 'cyan))
+        `(mini-echo-gray :foreground ,(modus-themes-get-color-value 'bg-graph-blue-1))))
      ("modus"
       (custom-set-faces!
         ;; mini-echo
@@ -2513,7 +2518,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
 #+end_src
 ** term 工具
 + term 常用按键
-#+begin_src emacs-lisp 
+#+begin_src emacs-lisp
 (map! :leader
   (:prefix "o"
    (:when (fboundp 'eat)
@@ -2618,7 +2623,7 @@ Returns the vterm buffer."
              (let ((eat-buffer-name buffer-name))
                  (eat)
                  (with-current-buffer (get-buffer buffer-name)
-                   
+
                    (setq-local +eat--id buffer-name))))
            (get-buffer buffer-name))))))
   (defun +eat/here (arg)
@@ -4884,7 +4889,7 @@ org-capture 模块设置
            ("INBOX"
             :keys "i"
             :file ,my-org-agenda-file
-            :children (("收集箱" :keys "i" 
+            :children (("收集箱" :keys "i"
                         :headline "INBOX" ; 如果 INBOX 也不存在，建议也改用 :function
                         :template ("* %^{Description}" ":PROPERTIES:" ":Created: %U" ":END:"))
                        ("Protocol"
