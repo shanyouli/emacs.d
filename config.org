@@ -2114,58 +2114,22 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 (package! agent-shell)
 #+end_src
 
-** chatpgt-shell
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! chatgpt-shell)
-#+end_src
-#+begin_src emacs-lisp
-(use-package!
- chatgpt-shell
- :commands (my/chatgpt-shell my/chatgpt-shell-switch)
- :init
- (map!
-  :leader
-  (:desc
-   "chatgpt" "oc" #'my/chatgpt-shell
-   :desc "chatgpt switch" "oC" #'my/chatgpt-shell-switch))
- :config
- (defun my/chatgpt-shell-switch ()
-   "Start a ChatGPT shell interactive command. base-url is
-`chatanywhere.com.cn' or `https://openkey.cloud'"
-   (interactive)
-   (if (string= chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn")
-       (setq
-        chatgpt-shell-openai-key
-        (lambda () (nth 0 (process-lines "gopass" "show" "www/faucet")))
-        chatgpt-shell-api-url-base "https://openkey.cloud"
-        chatgpt-shell-model-version "gpt-3.5-turbo-16k")
-     (setq
-      chatgpt-shell-openai-key
-      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
-      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
-      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
-   (dolist (buffer (buffer-list))
-     (with-current-buffer buffer
-       (when (string-equal (prin1-to-string major-mode) "chatgpt-shell-mode")
-         (kill-buffer buffer))))
-   (chatgpt-shell))
-
- (defun my/chatgpt-shell ()
-   "Start a ChatGPT shell interactive command. base-url is `chatanywhere.com.cn'"
-   (interactive)
-   (when (string= chatgpt-shell-api-url-base "https://api.openai.com")
-     (setq chatgpt-shell-openai-key
-      (lambda () (nth 0 (process-lines "gopass" "show" "app/chatanywhere")))
-      chatgpt-shell-api-url-base "https://api.chatanywhere.com.cn"
-      chatgpt-shell-model-version "gpt-3.5-turbo-0613"))
-   (chatgpt-shell)))
-#+end_src
-
 ** ai-code
+AI cmd line 集合工具
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! ai-code)
 #+end_src
-
+#+begin_src emacs-lisp
+(use-package! ai-code
+  :init
+  (map! (:leader (:desc "ai code" "o I" #'ai-code-menu)))
+  :defer t
+  :config
+  (ai-code-set-backend 'codex)
+  (setq ai-code-auto-test-type 'ask-me)
+  (after! 'eval (ai-code-backends-infra-evil-setup))
+  (after! 'magit (ai-code-magit-setup-transients)))
+#+end_src
 * 工具
 ** common
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -3652,12 +3616,6 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
          :desc "denote grep" "g" #'denote-grep))
   :config
   (denote-rename-buffer-mode 1))
-#+end_src
-
-** ssh-agency
-ssh-agen 让 ssh 仅输入一次密码
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! ssh-agency)
 #+end_src
 
 ** appine
