@@ -29,6 +29,18 @@
 
 ;; Version: 5.0
 
+;; 2026-06-06:
+;;       fix: prevent killed buffers and deleted frame state from being retained indefinitely
+;;       fix: bound auto-width memoization cache to avoid unbounded growth with dynamic tab names
+;;
+;; 2026-06-01:
+;;       breaking: rename tsort-tab-kill-non-project-buffers to tsort-tab-kill-other-project-buffers
+;;       fix: make project kill commands fall back to default-directory matching outside projects
+;;       fix: apply tsort-tab-kill-include-unmanaged-non-hidden-buffers consistently in project-scoped kills
+;;       fix: restore original tab state for frames created while tsort-tab-mode is active
+;;       change: only reward idle buffers relative to the currently focused frame
+;;       fix: remove stale hide predicate caching for dynamic buffer visibility rules
+;;
 ;; 2026-04-24:
 ;;       fix: prevent crash in auto-width logic when encountering non-string tab data
 ;;       refactor: conform to standard Emacs plugin format and add MIT License
@@ -167,11 +179,18 @@ on `tsort-tab' even when selected."
 (defcustom tsort-tab-kill-include-unmanaged-non-hidden-buffers nil
   "Whether kill commands should include unmanaged non-hidden buffers.
 When non-nil, `tsort-tab-kill-other-buffers',
-`tsort-tab-kill-non-project-buffers', and
+`tsort-tab-kill-other-project-buffers', and
 `tsort-tab-kill-project-buffers' also evaluate buffers that are not in
 `tsort-tab-visible-buffers' but whose names do not start with a space.
 `tsort-tab-kill-same-extension-buffers' is intentionally excluded."
   :type 'boolean)
+
+(defcustom tsort-tab-auto-width-cache-limit 4096
+  "Maximum entries kept in `tab-bar--auto-width-hash'.
+The cache is cleared when it grows beyond this limit.  Set to nil to disable
+this limit."
+  :type '(choice (const :tag "Unlimited" nil)
+                 natnum))
 
 (defcustom tsort-tab-project-scope-on-switch nil
   "Whether project switch commands should scope `tsort-tab' to that project.
@@ -196,7 +215,7 @@ buffer whose `default-directory' belongs to the target project can instead call
 ;;; --- Internal Variables ---
 
 (defvar tsort-tab-visible-buffers nil
-  "Master list of visible buffers, sorted by frequency.")
+  "Compatibility snapshot of visible buffers, sorted by frequency.")
 (defvar tsort-tab-mode nil
   "Non-nil if `tsort-tab-mode' is enabled.")
 (defvar tsort-tab-mode-map
@@ -207,6 +226,9 @@ buffer whose `default-directory' belongs to the target project can instead call
 (defvar tsort-tab--idle-reward-timer nil)
 (defvar tsort-tab--project-scope-advised-commands nil)
 (defvar tsort-tab--frame-state-table (make-hash-table :test #'eql))
+(defvar tsort-tab--buffer-state-table (make-hash-table :test #'eql))
+(defvar tsort-tab--visible-buffer-ids nil)
+(defvar tsort-tab--next-buffer-id 0)
 (defvar tsort-tab--next-frame-id 0)
 (defvar tsort-tab--buffers-being-killed nil)
 
@@ -215,13 +237,8 @@ buffer whose `default-directory' belongs to the target project can instead call
 (defvar tsort-tab--orig-auto-width nil)
 (defvar tsort-tab--orig-tab-bar-mode nil)
 (defvar tsort-tab--enabled nil)
-
-(defvar-local tsort-tab-buffer-freq 0)
-(defvar-local tsort-tab--last-enter-time nil)
-(defvar-local tsort-tab--last-idle-time nil)
-(defvar-local tsort-tab--last-leave-time nil)
-(defvar-local tsort-tab--hide-p-cache nil)
-
+(defvar tsort-tab--auto-width-cache-order nil)
+(defvar-local tsort-tab--buffer-id nil)
 ;;; --- Macros & Utilities ---
 
 (defmacro tsort-tab-with-buffer (buffer &rest body)
@@ -257,6 +274,12 @@ buffer whose `default-directory' belongs to the target project can instead call
           (set-frame-parameter target-frame 'tsort-tab--frame-id id)
           id))))
 
+(defun tsort-tab--frame-id-existing (&optional frame)
+  "Return FRAME's internal id without creating one."
+  (condition-case nil
+      (frame-parameter (or frame (selected-frame)) 'tsort-tab--frame-id)
+    (error nil)))
+
 (defun tsort-tab--frame-state-get (&optional frame key)
   "Return KEY from FRAME's internal tsort-tab state."
   (plist-get (gethash (tsort-tab--frame-id frame) tsort-tab--frame-state-table) key))
@@ -270,12 +293,28 @@ buffer whose `default-directory' belongs to the target project can instead call
 
 (defun tsort-tab--frame-state-clear (&optional frame)
   "Clear FRAME's internal tsort-tab state."
-  (remhash (tsort-tab--frame-id frame) tsort-tab--frame-state-table))
+  (when-let ((frame-id (tsort-tab--frame-id-existing frame)))
+    (remhash frame-id tsort-tab--frame-state-table)))
 
 (defun tsort-tab--forget-frame-state (frame)
   "Remove tsort-tab state for deleted FRAME."
-  (when (frame-live-p frame)
-    (tsort-tab--frame-state-clear frame)))
+  (tsort-tab--frame-state-clear frame)
+  (tsort-tab--prune-dead-frame-state))
+
+(defun tsort-tab--prune-dead-frame-state ()
+  "Drop internal state for frames no longer present in `frame-list'."
+  (let ((live-frame-ids (make-hash-table :test #'eql))
+        stale-frame-ids)
+    (dolist (frame (frame-list))
+      (when-let ((frame-id (tsort-tab--frame-id-existing frame)))
+        (puthash frame-id t live-frame-ids)))
+    (maphash
+     (lambda (frame-id _state)
+       (unless (gethash frame-id live-frame-ids)
+         (push frame-id stale-frame-ids)))
+     tsort-tab--frame-state-table)
+    (dolist (frame-id stale-frame-ids)
+      (remhash frame-id tsort-tab--frame-state-table))))
 
 (defun tsort-tab--save-frame-tabs-state (frame)
   "Save FRAME's original tabs once per mode activation."
@@ -283,16 +322,91 @@ buffer whose `default-directory' belongs to the target project can instead call
     (tsort-tab--frame-state-put frame :orig-tabs (copy-tree (frame-parameter frame 'tabs)))
     (tsort-tab--frame-state-put frame :orig-tabs-saved t)))
 
+(defun tsort-tab--focused-frame ()
+  "Return the currently focused live frame, or `selected-frame' as fallback."
+  (or (cl-find-if (lambda (frame)
+                    (and (frame-live-p frame)
+                         (frame-focus-state frame)))
+                  (frame-list))
+      (selected-frame)))
+
+(defun tsort-tab--on-frame-created (frame)
+  "Initialize FRAME state when `tsort-tab-mode' is enabled."
+  (when tsort-tab-mode
+    (tsort-tab--save-frame-tabs-state frame)
+    (tsort-tab--refresh-frame frame)))
+
 (defun tsort-tab--buffer-being-killed-p (buf)
   "Return non-nil when BUF is in the middle of `kill-buffer'."
   (memq buf tsort-tab--buffers-being-killed))
 
+(defun tsort-tab--buffer-id-existing (buf)
+  "Return BUF's internal tsort-tab id without creating one."
+  (and (buffer-live-p buf)
+       (buffer-local-value 'tsort-tab--buffer-id buf)))
+
+(defun tsort-tab--buffer-id (buf)
+  "Return stable internal id for BUF."
+  (when (buffer-live-p buf)
+    (or (tsort-tab--buffer-id-existing buf)
+        (let ((id (cl-incf tsort-tab--next-buffer-id)))
+          (with-current-buffer buf
+            (setq tsort-tab--buffer-id id))
+          id))))
+
+(defun tsort-tab--buffer-from-id (id)
+  "Return the live buffer associated with ID, or nil."
+  (cl-find-if (lambda (buf)
+                (eql (tsort-tab--buffer-id-existing buf) id))
+              (buffer-list)))
+
+(defun tsort-tab--resolve-buffer-ids (ids)
+  "Resolve IDS to live buffers."
+  (delq nil (mapcar #'tsort-tab--buffer-from-id ids)))
+
+(defun tsort-tab--sync-visible-buffers-var ()
+  "Refresh `tsort-tab-visible-buffers' from internal ids."
+  (setq tsort-tab-visible-buffers
+        (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids)))
+
 (defun tsort-tab--prune-dead-buffers ()
   "Drop dead buffers from internal tsort-tab state."
   (setq tsort-tab--buffers-being-killed
-        (cl-remove-if #'buffer-live-p tsort-tab--buffers-being-killed))
-  (setq tsort-tab-visible-buffers
-        (cl-remove-if-not #'buffer-live-p tsort-tab-visible-buffers)))
+        (cl-remove-if-not #'buffer-live-p tsort-tab--buffers-being-killed))
+  (let (live-ids stale-ids)
+    (dolist (buf (buffer-list))
+      (when-let ((id (tsort-tab--buffer-id-existing buf)))
+        (push id live-ids)))
+    (maphash
+     (lambda (id _state)
+       (unless (memq id live-ids)
+         (push id stale-ids)))
+     tsort-tab--buffer-state-table)
+    (setq tsort-tab--visible-buffer-ids
+          (cl-remove-if (lambda (id) (memq id stale-ids))
+                        tsort-tab--visible-buffer-ids))
+    (dolist (id stale-ids)
+      (remhash id tsort-tab--buffer-state-table)))
+  (tsort-tab--sync-visible-buffers-var))
+
+(defun tsort-tab--buffer-state (buf)
+  "Return BUF's tsort-tab state plist."
+  (when-let ((id (tsort-tab--buffer-id buf)))
+    (or (gethash id tsort-tab--buffer-state-table)
+           (let ((state (list :freq 0 :last-enter nil :last-idle nil :last-leave nil)))
+             (puthash id state tsort-tab--buffer-state-table)
+             state))))
+
+(defun tsort-tab--buffer-state-get (buf key)
+  "Return KEY from BUF's tsort-tab state."
+  (plist-get (tsort-tab--buffer-state buf) key))
+
+(defun tsort-tab--buffer-state-put (buf key value)
+  "Store VALUE under KEY in BUF's tsort-tab state."
+  (when-let* ((id (tsort-tab--buffer-id buf))
+              (state (tsort-tab--buffer-state buf)))
+    (puthash id (plist-put state key value) tsort-tab--buffer-state-table)
+    value))
 
 (defun tsort-tab--set-tab-bar-new-button-show (value)
   "Set `tab-bar-new-button-show' to VALUE when the variable exists."
@@ -304,57 +418,66 @@ buffer whose `default-directory' belongs to the target project can instead call
 (defun tsort-tab--on-enter ()
   "Apply decay and update enter timestamp."
   (unless (minibufferp)
-    (let ((now (truncate (float-time))))
+    (let* ((buf (current-buffer))
+           (now (truncate (float-time)))
+           (last-leave (tsort-tab--buffer-state-get buf :last-leave))
+           (freq (or (tsort-tab--buffer-state-get buf :freq) 0)))
       (when (and tsort-tab-enable-decay
-                 tsort-tab--last-leave-time
-                 (> tsort-tab-buffer-freq 0))
-        (let* ((dt (- now tsort-tab--last-leave-time))
+                 last-leave
+                 (> freq 0))
+        (let* ((dt (- now last-leave))
                (decay (* (/ dt tsort-tab-idle-decay-interval)
                          tsort-tab-idle-decay)))
-          (setq tsort-tab-buffer-freq (max 0 (- tsort-tab-buffer-freq decay)))))
-      (setq tsort-tab--last-enter-time now))))
+          (tsort-tab--buffer-state-put buf :freq (max 0 (- freq decay)))))
+      (tsort-tab--buffer-state-put buf :last-enter now))))
 
 (defun tsort-tab--on-leave (buf)
   "Settle stay and idle frequency rewards for BUF."
-  (tsort-tab-with-buffer buf
-    (let ((now (truncate (float-time))))
-      (when tsort-tab--last-enter-time
-        (let* ((dt (min (- now tsort-tab--last-enter-time)
+  (when (buffer-live-p buf)
+    (let* ((now (truncate (float-time)))
+           (last-enter (tsort-tab--buffer-state-get buf :last-enter))
+           (freq (or (tsort-tab--buffer-state-get buf :freq) 0)))
+      (when last-enter
+        (let* ((dt (min (- now last-enter)
                         tsort-tab-max-stat-time)))
-          (cl-incf tsort-tab-buffer-freq (* (/ dt tsort-tab-stay-interval)
-                                            tsort-tab-stay-increment))
+          (setq freq (+ freq (* (/ dt tsort-tab-stay-interval)
+                                tsort-tab-stay-increment)))
           (when (> dt tsort-tab-idle-threshold)
-            (cl-incf tsort-tab-buffer-freq tsort-tab-idle-reward)))
-        (setq tsort-tab--last-enter-time nil
-              tsort-tab--last-idle-time nil
-              tsort-tab--last-leave-time now)))))
+            (setq freq (+ freq tsort-tab-idle-reward))))
+        (tsort-tab--buffer-state-put buf :freq freq)
+        (tsort-tab--buffer-state-put buf :last-enter nil)
+        (tsort-tab--buffer-state-put buf :last-idle nil)
+        (tsort-tab--buffer-state-put buf :last-leave now)))))
 
 (defun tsort-tab-get-freq (buf)
   "Get current frequency of BUF, including uncommitted stay time."
-  (or (tsort-tab-with-buffer buf
-        (let ((base (or tsort-tab-buffer-freq 0)))
-          (if tsort-tab--last-enter-time
-              (+ base (* (/ (- (truncate (float-time))
-                               tsort-tab--last-enter-time)
-                            tsort-tab-stay-interval)
-                         tsort-tab-stay-increment))
-            base)))
-      0))
+  (if (buffer-live-p buf)
+      (let* ((base (or (tsort-tab--buffer-state-get buf :freq) 0))
+             (last-enter (tsort-tab--buffer-state-get buf :last-enter)))
+        (if last-enter
+            (+ base (* (/ (- (truncate (float-time)) last-enter)
+                          tsort-tab-stay-interval)
+                       tsort-tab-stay-increment))
+          base))
+    0))
 
 (defun tsort-tab--idle-reward-tick ()
   "Timer callback for giving idle rewards to background buffers."
+  (tsort-tab--prune-dead-buffers)
+  (tsort-tab--prune-dead-frame-state)
   (let ((now (truncate (float-time))))
-    (dolist (frame (frame-list))
-      (let ((active (tsort-tab--get-active-buffer frame)))
-        (dolist (buf tsort-tab-visible-buffers)
-          (unless (eq buf active)
-            (tsort-tab-with-buffer buf
-              (when (and tsort-tab--last-enter-time
-                         (null tsort-tab--last-idle-time)
-                         (> (- now tsort-tab--last-enter-time)
-                            tsort-tab-idle-threshold))
-                (cl-incf tsort-tab-buffer-freq tsort-tab-idle-reward)
-                (setq tsort-tab--last-idle-time now)))))))))
+    (let ((active (tsort-tab--get-active-buffer (tsort-tab--focused-frame))))
+      (dolist (buf tsort-tab-visible-buffers)
+        (unless (eq buf active)
+          (let ((last-enter (tsort-tab--buffer-state-get buf :last-enter))
+                (last-idle (tsort-tab--buffer-state-get buf :last-idle))
+                (freq (or (tsort-tab--buffer-state-get buf :freq) 0)))
+            (when (and last-enter
+                       (null last-idle)
+                       (> (- now last-enter)
+                          tsort-tab-idle-threshold))
+              (tsort-tab--buffer-state-put buf :freq (+ freq tsort-tab-idle-reward))
+              (tsort-tab--buffer-state-put buf :last-idle now))))))))
 
 ;;; --- Buffer Filtering ---
 
@@ -423,24 +546,13 @@ buffer whose `default-directory' belongs to the target project can instead call
   (if (not (buffer-live-p buf))
       t
     (with-current-buffer buf
-      (let* ((use-cache (not (functionp tsort-tab-hide-buffers)))
-             (name (buffer-name buf))
-             (cache-key (list name
-                              tsort-tab-hide-buffers
-                              tsort-tab-hide-buffer-functions)))
-        (if (and use-cache
-                 tsort-tab--hide-p-cache
-                 (equal (car tsort-tab--hide-p-cache) cache-key))
-            (cdr tsort-tab--hide-p-cache)
-          (let ((hide
-                 (or (cl-some (lambda (p) (string-prefix-p p name))
-                              '(" *" "*" "► Doom"))
-                     (eq (aref name 0) ?\s) (tsort-tab--no-tab-buffer-p buf)
-                     (cl-some (lambda (f) (funcall f buf))
-                              tsort-tab-hide-buffer-functions))))
-            (when use-cache
-              (setq tsort-tab--hide-p-cache (cons cache-key hide)))
-            hide))))))
+      (let ((name (buffer-name buf)))
+        (or (cl-some (lambda (p) (string-prefix-p p name))
+                     '(" *" "*" "► Doom"))
+            (eq (aref name 0) ?\s)
+            (tsort-tab--no-tab-buffer-p buf)
+            (cl-some (lambda (f) (funcall f buf))
+                     tsort-tab-hide-buffer-functions))))))
 
 (defun tsort-tab--non-hidden-buffer-p (buf)
   "Return non-nil when BUF name does not start with a space."
@@ -454,20 +566,22 @@ buffer whose `default-directory' belongs to the target project can instead call
   "Return non-hidden buffers not managed by `tsort-tab-visible-buffers'."
   (cl-remove-if
    (lambda (b)
-     (or (memq b tsort-tab-visible-buffers)
+     (or (memq (tsort-tab--buffer-id-existing b) tsort-tab--visible-buffer-ids)
          (not (tsort-tab--non-hidden-buffer-p b))))
    (buffer-list)))
 
 (defun tsort-tab--kill-scope-buffers ()
   "Return buffers to be evaluated by kill commands."
   (tsort-tab--prune-dead-buffers)
-  (if (tsort-tab--project-scope-active-p)
-      (copy-sequence (tsort-tab--display-buffers))
+  (let ((managed (copy-sequence
+                  (if (tsort-tab--project-scope-active-p)
+                      (tsort-tab--display-buffers)
+                    (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids)))))
     (if tsort-tab-kill-include-unmanaged-non-hidden-buffers
         (delete-dups
-         (append (copy-sequence tsort-tab-visible-buffers)
+         (append managed
                  (tsort-tab--extra-non-hidden-buffers)))
-      (copy-sequence tsort-tab-visible-buffers))))
+      managed)))
 
 (defun tsort-tab--buffer-in-project-root-p (buf root)
   "Return non-nil when BUF's `default-directory' is under ROOT."
@@ -480,54 +594,69 @@ buffer whose `default-directory' belongs to the target project can instead call
                 root)
              (error nil))))))
 
+(defun tsort-tab--buffer-default-directory (buf)
+  "Return BUF's normalized `default-directory', or nil if unavailable."
+  (tsort-tab-with-buffer buf
+    (let ((dir default-directory))
+      (and (stringp dir)
+           (condition-case nil
+               (file-name-as-directory
+                (file-truename (expand-file-name dir)))
+             (error nil))))))
+
+(defun tsort-tab--same-default-directory-p (buf dir)
+  "Return non-nil when BUF's `default-directory' equals DIR."
+  (let ((buf-dir (tsort-tab--buffer-default-directory buf)))
+    (and buf-dir dir
+         (string= buf-dir dir))))
+
 ;;; --- Core Logic ---
 
 (defun tsort-tab--reorder-visible-list (&optional buf)
   "Move BUF forward in `tsort-tab-visible-buffers` based on frequency.
 Uses stable reordering: only move forward if frequency is strictly higher."
-  (let ((target (or buf (tsort-tab--get-active-buffer))))
-    (when-let ((tail (memq target tsort-tab-visible-buffers)))
-      (let* ((freq (tsort-tab-get-freq target))
-             (prefix (cl-ldiff tsort-tab-visible-buffers tail))
+  (when-let* ((target (or buf (tsort-tab--get-active-buffer)))
+              (target-id (tsort-tab--buffer-id-existing target))
+              (tail (memq target-id tsort-tab--visible-buffer-ids)))
+    (let* ((freq (tsort-tab-get-freq target))
+             (prefix (cl-ldiff tsort-tab--visible-buffer-ids tail))
              (suffix (cdr tail))
              (rev-prefix (nreverse prefix))
              (stay-behind nil))
-        (while (and rev-prefix (< (tsort-tab-get-freq (car rev-prefix)) freq))
+        (while (and rev-prefix
+                    (let ((prev-buf (tsort-tab--buffer-from-id (car rev-prefix))))
+                      (and prev-buf
+                           (< (tsort-tab-get-freq prev-buf) freq))))
           (push (pop rev-prefix) stay-behind))
-        (when stay-behind
-          (setq tsort-tab-visible-buffers
-                (nconc (nreverse rev-prefix)
-                       (cons target (nconc stay-behind suffix)))))))))
+      (when stay-behind
+        (setq tsort-tab--visible-buffer-ids
+              (nconc (nreverse rev-prefix)
+                     (cons target-id (nconc stay-behind suffix))))
+        (tsort-tab--sync-visible-buffers-var)))))
 
 (defun tsort-tab--ensure-global-visible-buffer (buf)
   "Ensure BUF is present in the global visible buffer list when appropriate."
   (when (and (buffer-live-p buf)
              (not (tsort-tab--buffer-being-killed-p buf))
              (not (tsort-tab-hide-p buf)))
-    (if (memq buf tsort-tab-visible-buffers)
+    (let ((id (tsort-tab--buffer-id buf)))
+      (if (memq id tsort-tab--visible-buffer-ids)
         (tsort-tab--reorder-visible-list buf)
-      (setq tsort-tab-visible-buffers
-            (append tsort-tab-visible-buffers (list buf))))))
-
-(defun tsort-tab--refresh-project-visible-buffers (frame)
-  "Refresh FRAME's project-local visible buffer list."
-  (when (tsort-tab--project-scope-active-p frame)
-    (tsort-tab--frame-state-put
-     frame
-     :project-visible-buffers
-     (cl-remove-if
-      (lambda (buf)
-        (or (not (buffer-live-p buf))
-            (tsort-tab-hide-p buf)
-            (tsort-tab--out-of-project-scope-p buf frame)))
-      tsort-tab-visible-buffers))))
+        (setq tsort-tab--visible-buffer-ids
+              (append tsort-tab--visible-buffer-ids (list id)))
+        (tsort-tab--sync-visible-buffers-var)))))
 
 (defun tsort-tab--display-buffers (&optional frame)
   "Return buffers to display for FRAME."
   (let ((target-frame (or frame (selected-frame))))
     (if (tsort-tab--project-scope-active-p target-frame)
-        (tsort-tab--frame-state-get target-frame :project-visible-buffers)
-      tsort-tab-visible-buffers)))
+        (cl-remove-if
+         (lambda (buf)
+           (or (not (buffer-live-p buf))
+               (tsort-tab-hide-p buf)
+               (tsort-tab--out-of-project-scope-p buf target-frame)))
+         (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids))
+      (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids))))
 
 (defun tsort-tab--display-hide-p (buf &optional frame)
   "Return non-nil if BUF should be temporarily displayed for FRAME."
@@ -540,7 +669,6 @@ Uses stable reordering: only move forward if frequency is strictly higher."
     (let* ((active (tsort-tab--get-active-buffer frame))
            (hide-p (tsort-tab--display-hide-p active frame))
            (no-tab (and hide-p (tsort-tab--no-tab-buffer-p active))))
-      (tsort-tab--refresh-project-visible-buffers frame)
       (tsort-tab--refresh-tabs frame active no-tab)
       (force-mode-line-update))))
 
@@ -564,8 +692,10 @@ Uses stable reordering: only move forward if frequency is strictly higher."
                (c-no-tab (and hide-p (tsort-tab--no-tab-buffer-p curr)))
                (c-hid (and hide-p (not c-no-tab)))
                (p-alive (and prev (buffer-live-p prev)))
+               (prev-id (and p-alive (tsort-tab--buffer-id-existing prev)))
+               (curr-id (and (buffer-live-p curr) (tsort-tab--buffer-id curr)))
                (tabs (frame-parameter f 'tabs)))
-          (when (and p-alive (memq prev tsort-tab-visible-buffers))
+          (when (and p-alive prev-id (memq prev-id tsort-tab--visible-buffer-ids))
             (tsort-tab--on-leave prev))
           (when c-vis
             (tsort-tab-with-buffer curr (tsort-tab--on-enter)))
@@ -585,18 +715,20 @@ Uses stable reordering: only move forward if frequency is strictly higher."
                          tabs))))))
           (if project-scoped
               (progn
-                (when (and c-vis (not (memq curr tsort-tab-visible-buffers)))
-                  (setq tsort-tab-visible-buffers
-                        (append tsort-tab-visible-buffers (list curr))))
+                (when (and c-vis curr-id (not (memq curr-id tsort-tab--visible-buffer-ids)))
+                  (setq tsort-tab--visible-buffer-ids
+                        (append tsort-tab--visible-buffer-ids (list curr-id)))
+                  (tsort-tab--sync-visible-buffers-var))
                 (when c-vis
                   (tsort-tab--reorder-visible-list curr))
                 (tsort-tab--refresh-frame f))
             (cond
              (c-vis
-              (if (not (memq curr tsort-tab-visible-buffers))
+              (if (not (memq curr-id tsort-tab--visible-buffer-ids))
                   (progn
-                    (setq tsort-tab-visible-buffers
-                          (append tsort-tab-visible-buffers (list curr)))
+                    (setq tsort-tab--visible-buffer-ids
+                          (append tsort-tab--visible-buffer-ids (list curr-id)))
+                    (tsort-tab--sync-visible-buffers-var)
                     (set-frame-parameter f 'tabs (append tabs (list (tsort-tab--make-tab curr t)))))
                 (tsort-tab--reorder-visible-list curr)
                 (tsort-tab--refresh-tabs f curr nil)))
@@ -613,17 +745,13 @@ Uses stable reordering: only move forward if frequency is strictly higher."
       (let ((name (buffer-name buf)))
         (push buf tsort-tab--buffers-being-killed)
         (tsort-tab--on-leave buf)
-        (setq tsort-tab-visible-buffers
-              (cl-remove-if-not #'buffer-live-p
-                                (delq buf tsort-tab-visible-buffers)))
+        (when-let ((id (tsort-tab--buffer-id-existing buf)))
+          (setq tsort-tab--visible-buffer-ids
+                (delq id tsort-tab--visible-buffer-ids))
+          (remhash id tsort-tab--buffer-state-table))
+        (tsort-tab--sync-visible-buffers-var)
         (dolist (frame (frame-list))
           (let ((active (tsort-tab--get-active-buffer frame)))
-            (tsort-tab--frame-state-put
-             frame
-             :project-visible-buffers
-             (cl-remove-if-not
-              #'buffer-live-p
-              (delq buf (tsort-tab--frame-state-get frame :project-visible-buffers))))
             (set-frame-parameter
              frame
              'tabs
@@ -695,7 +823,8 @@ Uses stable reordering: only move forward if frequency is strictly higher."
 
 (defun tsort-tab--auto-width-compress (comp uncomp fw non-w cache)
   "Compress COMP tabs based on available space."
-  (let* ((uw (cl-loop for i in uncomp sum (gethash i cache 0)))
+  (let* ((frame (selected-frame))
+         (uw (cl-loop for i in uncomp sum (gethash i cache 0)))
          (cnt (length comp))
          (avail (- fw non-w uw))
          (w (if (> cnt 0) (/ avail cnt) 0))
@@ -710,28 +839,118 @@ Uses stable reordering: only move forward if frequency is strictly higher."
                        (nth 1 tab-bar-auto-width-max)))))
     (dolist (i comp)
       (setf (nth 2 i)
-            (with-memoization (gethash
-                               (list (selected-frame) w (nth 2 i))
-                               tab-bar--auto-width-hash)
-              (let* ((n (nth 2 i))
-                     (l (length n))
-                     (c (get-text-property (1- l) 'close-tab n))
-                     (pw (string-pixel-width n)))
-                (when (> pw w)
-                  (let ((d1 (if c -2 -1))
-                        (d2 (if c -1 nil)))
-                    (while (> (string-pixel-width n) w)
-                      (setq n (concat (substring n 0 d1)
-                                      (and d2 (substring n d2)))))
-                    (add-face-text-property (max 0 (- (length n) (if c 3 2)))
-                                            (max 0 (- (length n) (if c 1 0)))
-                                            'shadow
-                                            nil n)))
-                n)))
+            (let ((key (tsort-tab--auto-width-cache-key frame w (nth 2 i))))
+              (or (tsort-tab--auto-width-cache-get key)
+                  (tsort-tab--auto-width-cache-put
+                   key
+                   (let* ((n (nth 2 i))
+                          (l (length n))
+                          (c (get-text-property (1- l) 'close-tab n))
+                          (pw (string-pixel-width n)))
+                     (when (> pw w)
+                       (let ((d1 (if c -2 -1))
+                             (d2 (if c -1 nil)))
+                         (while (> (string-pixel-width n) w)
+                           (setq n (concat (substring n 0 d1)
+                                           (and d2 (substring n d2)))))
+                         (add-face-text-property (max 0 (- (length n) (if c 3 2)))
+                                                 (max 0 (- (length n) (if c 1 0)))
+                                                 'shadow
+                                                 nil n)))
+                     n)))))
       (let ((nw (string-pixel-width (nth 2 i))))
         (puthash i nw cache)
         (cl-incf total-w nw)))
     (+ total-w uw)))
+
+(defun tsort-tab--prune-auto-width-cache ()
+  "Prune the auto-width memoization table to its configured limit."
+  (let ((limit tsort-tab-auto-width-cache-limit))
+    (cond
+     ((not (hash-table-p tab-bar--auto-width-hash))
+      (setq tsort-tab--auto-width-cache-order nil))
+     ((not (natnump limit))
+      nil)
+     (t
+      (while (> (hash-table-count tab-bar--auto-width-hash) limit)
+        (let ((oldest (car (last tsort-tab--auto-width-cache-order))))
+          (unless oldest
+            (clrhash tab-bar--auto-width-hash)
+            (setq tsort-tab--auto-width-cache-order nil)
+            (cl-return))
+          (setq tsort-tab--auto-width-cache-order
+                (butlast tsort-tab--auto-width-cache-order))
+          (remhash oldest tab-bar--auto-width-hash)))))))
+
+(defun tsort-tab--auto-width-cache-count ()
+  "Return current auto-width memoization entry count."
+  (if (hash-table-p tab-bar--auto-width-hash)
+      (hash-table-count tab-bar--auto-width-hash)
+    0))
+
+(defun tsort-tab--auto-width-cache-touch (key)
+  "Mark KEY as the most recently used auto-width cache entry."
+  (setq tsort-tab--auto-width-cache-order
+        (cons key (delq key tsort-tab--auto-width-cache-order))))
+
+(defun tsort-tab--auto-width-cache-get (key)
+  "Return cached auto-width value for KEY."
+  (when (and (hash-table-p tab-bar--auto-width-hash)
+             (gethash key tab-bar--auto-width-hash))
+    (tsort-tab--auto-width-cache-touch key)
+    (gethash key tab-bar--auto-width-hash)))
+
+(defun tsort-tab--auto-width-cache-put (key value)
+  "Store VALUE in the auto-width cache for KEY and return VALUE."
+  (unless (hash-table-p tab-bar--auto-width-hash)
+    (setq tab-bar--auto-width-hash (make-hash-table :test 'tsort-hash-test)))
+  (puthash key value tab-bar--auto-width-hash)
+  (tsort-tab--auto-width-cache-touch key)
+  (tsort-tab--prune-auto-width-cache)
+  value)
+
+(defun tsort-tab--auto-width-cache-key (frame width label)
+  "Build a stable memoization key for FRAME, WIDTH and LABEL.
+The key avoids retaining frame or label objects in the global cache."
+  (list (tsort-tab--frame-id frame)
+        width
+        (sxhash-equal-including-properties label)))
+
+(defun tsort-tab-clear-caches ()
+  "Clear `tsort-tab' runtime caches and dead references."
+  (interactive)
+  (tsort-tab--prune-dead-buffers)
+  (tsort-tab--prune-dead-frame-state)
+  (when (hash-table-p tab-bar--auto-width-hash)
+    (clrhash tab-bar--auto-width-hash))
+  (setq tsort-tab--auto-width-cache-order nil)
+  (when (called-interactively-p 'interactive)
+    (message "tsort-tab caches cleared")))
+
+(defun tsort-tab-memory-report ()
+  "Report the current `tsort-tab' memory-related state."
+  (interactive)
+  (tsort-tab--prune-dead-buffers)
+  (tsort-tab--prune-dead-frame-state)
+  (let ((frame-states 0)
+        (scoped-frames 0))
+    (maphash
+     (lambda (_frame-id state)
+       (cl-incf frame-states)
+       (when (plist-get state :project-root)
+         (cl-incf scoped-frames)))
+     tsort-tab--frame-state-table)
+    (message
+     (concat
+      "tsort-tab buffers=%d buffer-states=%d killing=%d frame-states=%d scoped-frames=%d "
+      "auto-width-cache=%d emacs=%s")
+     (length tsort-tab--visible-buffer-ids)
+     (hash-table-count tsort-tab--buffer-state-table)
+     (length tsort-tab--buffers-being-killed)
+     frame-states
+     scoped-frames
+     (tsort-tab--auto-width-cache-count)
+     (emacs-uptime))))
 
 (defun tsort-tab--advice-auto-width (_orig items)
   "Optimized auto-width engine with hash caching."
@@ -741,66 +960,55 @@ Uses stable reordering: only move forward if frequency is strictly higher."
      #'equal-including-properties
      #'sxhash-equal-including-properties)
     (setq tab-bar--auto-width-hash (make-hash-table :test 'tsort-hash-test)))
-  (let* ((f (selected-frame))
-         (w (frame-inner-width f))
-         (ihash (sxhash-equal-including-properties items))
-         (lw (tsort-tab--frame-state-get f :lw))
-         (lh (tsort-tab--frame-state-get f :lh))
-         (lr (tsort-tab--frame-state-get f :lr)))
-    (if (and (eq w lw) (eq ihash lh) lr)
-        lr
-      (let* ((cache (make-hash-table :test 'eq))
-             (fw (- w 4))
-             (info (tsort-tab--auto-width-info items cache))
-             (comp (nth 0 info))
-             (uncomp (nth 1 info))
-             (non-w (nth 2 info))
-             (full-w (nth 3 info))
-             (with-p (nth 4 info))
-             (res items)
-             (tw (+ full-w non-w)))
-        (when (> tw fw)
-          (let ((cw (tsort-tab--auto-width-compress comp uncomp fw non-w cache)))
-            (setq tw (+ cw non-w))
-            (dolist (p with-p)
-              (let* ((it (car p))
-                     (prev (cdr p))
-                     (data (nth 2 it))
-                     (act
-                      (and (stringp data)
-                           (eq (get-text-property 0 'face data) 'tab-bar-tab))))
-                (when (and (> tw fw) (not act))
-                  (cl-decf tw (gethash it cache 0))
-                  (setq res (delq it res))
-                  (when (and prev
-                             (not (or (memq prev comp) (memq prev uncomp))))
-                    (cl-decf tw (gethash prev cache 0))
-                    (setq res (delq prev res))))))))
-        (setq res
-              (if (>= tw fw)
-                  res
-                (let* ((fill (- fw tw))
-                       (item
-                        `(filler
-                          menu-item
-                          ,(propertize " "
-                                       'face
-                                       'tab-bar
-                                       'display
-                                       `(space :width (,fill)))
-                          ignore)))
-                  (if-let ((al (cl-find 'align-right res :key #'car)))
-                      (let (nl)
-                        (dolist (i res)
-                          (when (eq (car i) 'align-right)
-                            (push item nl))
-                          (push i nl))
-                        (nreverse nl))
-                    (append res (list item))))))
-        (tsort-tab--frame-state-put f :lw w)
-        (tsort-tab--frame-state-put f :lh ihash)
-        (tsort-tab--frame-state-put f :lr res)
-        res))))
+  (tsort-tab--prune-auto-width-cache)
+  (let* ((w (frame-inner-width (selected-frame)))
+         (cache (make-hash-table :test 'eq))
+         (fw (- w 4))
+         (info (tsort-tab--auto-width-info items cache))
+         (comp (nth 0 info))
+         (uncomp (nth 1 info))
+         (non-w (nth 2 info))
+         (full-w (nth 3 info))
+         (with-p (nth 4 info))
+         (res items)
+         (tw (+ full-w non-w)))
+    (when (> tw fw)
+      (let ((cw (tsort-tab--auto-width-compress comp uncomp fw non-w cache)))
+        (setq tw (+ cw non-w))
+        (dolist (p with-p)
+          (let* ((it (car p))
+                 (prev (cdr p))
+                 (data (nth 2 it))
+                 (act
+                  (and (stringp data)
+                       (eq (get-text-property 0 'face data) 'tab-bar-tab))))
+            (when (and (> tw fw) (not act))
+              (cl-decf tw (gethash it cache 0))
+              (setq res (delq it res))
+              (when (and prev
+                         (not (or (memq prev comp) (memq prev uncomp))))
+                (cl-decf tw (gethash prev cache 0))
+                (setq res (delq prev res))))))))
+    (if (>= tw fw)
+        res
+      (let* ((fill (- fw tw))
+             (item
+              `(filler
+                menu-item
+                ,(propertize " "
+                             'face
+                             'tab-bar
+                             'display
+                             `(space :width (,fill)))
+                ignore)))
+        (if-let ((al (cl-find 'align-right res :key #'car)))
+            (let (nl)
+              (dolist (i res)
+                (when (eq (car i) 'align-right)
+                  (push item nl))
+                (push i nl))
+              (nreverse nl))
+          (append res (list item)))))))
 
 ;;; --- Mode Definition ---
 
@@ -918,7 +1126,6 @@ or workspace commands that do not go through `project-switch-project'."
   (interactive)
   (let ((target-frame (or frame (selected-frame))))
     (tsort-tab--frame-state-put target-frame :project-root nil)
-    (tsort-tab--frame-state-put target-frame :project-visible-buffers nil)
     (when tsort-tab-mode
       (tsort-tab--refresh-frame target-frame))))
 
@@ -936,8 +1143,12 @@ or workspace commands that do not go through `project-switch-project'."
   (setq
    tab-bar-auto-width t)
   (tsort-tab--set-tab-bar-new-button-show nil)
-  (setq tsort-tab-visible-buffers
-        (cl-remove-if #'tsort-tab-hide-p (buffer-list)))
+  (setq tsort-tab--visible-buffer-ids nil)
+  (dolist (buf (buffer-list))
+    (unless (tsort-tab-hide-p buf)
+      (push (tsort-tab--buffer-id buf) tsort-tab--visible-buffer-ids)))
+  (setq tsort-tab--visible-buffer-ids (nreverse tsort-tab--visible-buffer-ids))
+  (tsort-tab--sync-visible-buffers-var)
   (tsort-tab-with-buffer (tsort-tab--get-active-buffer)
     (tsort-tab--on-enter))
   (unless tsort-tab--idle-reward-timer
@@ -946,6 +1157,7 @@ or workspace commands that do not go through `project-switch-project'."
   (add-hook 'kill-buffer-hook #'tsort-tab--on-kill-buffer)
   (add-hook 'buffer-list-update-hook #'tsort-tab--sync-buffers)
   (add-hook 'delete-frame-functions #'tsort-tab--forget-frame-state)
+  (add-hook 'after-make-frame-functions #'tsort-tab--on-frame-created)
   (add-hook 'enable-theme-functions #'tsort-tab-apply-theme)
   (advice-add 'tab-bar-auto-width :around #'tsort-tab--advice-auto-width)
   (advice-add 'tab-bar-close-tab :around #'tsort-tab--advice-close)
@@ -959,6 +1171,7 @@ or workspace commands that do not go through `project-switch-project'."
   (remove-hook 'buffer-list-update-hook #'tsort-tab--sync-buffers)
   (remove-hook 'kill-buffer-hook #'tsort-tab--on-kill-buffer)
   (remove-hook 'delete-frame-functions #'tsort-tab--forget-frame-state)
+  (remove-hook 'after-make-frame-functions #'tsort-tab--on-frame-created)
   (remove-hook 'enable-theme-functions #'tsort-tab-apply-theme)
   (advice-remove 'tab-bar-auto-width #'tsort-tab--advice-auto-width)
   (advice-remove 'tab-bar-close-tab #'tsort-tab--advice-close)
@@ -969,11 +1182,20 @@ or workspace commands that do not go through `project-switch-project'."
    tab-bar-auto-width tsort-tab--orig-auto-width)
   (tsort-tab--set-tab-bar-new-button-show tsort-tab--orig-new-button)
   (dolist (f (frame-list))
-    (set-frame-parameter f 'tabs (tsort-tab--frame-state-get f :orig-tabs))
+    (when (tsort-tab--frame-state-get f :orig-tabs-saved)
+      (set-frame-parameter f 'tabs (tsort-tab--frame-state-get f :orig-tabs)))
     (tsort-tab--frame-state-clear f))
   (when tsort-tab--idle-reward-timer
     (cancel-timer tsort-tab--idle-reward-timer)
     (setq tsort-tab--idle-reward-timer nil))
+  (setq tsort-tab-visible-buffers nil
+        tsort-tab--visible-buffer-ids nil
+        tsort-tab--buffers-being-killed nil)
+  (clrhash tsort-tab--buffer-state-table)
+  (clrhash tsort-tab--frame-state-table)
+  (when (hash-table-p tab-bar--auto-width-hash)
+    (clrhash tab-bar--auto-width-hash))
+  (setq tsort-tab--auto-width-cache-order nil)
   (setq tsort-tab--enabled nil)
   (unless tsort-tab--orig-tab-bar-mode
     (tab-bar-mode -1)))
@@ -1047,8 +1269,8 @@ or workspace commands that do not go through `project-switch-project'."
     (message "Killed %d buffers with .%s extension" (length targets) ext)))
 
 ;;;###autoload
-(defun tsort-tab-kill-non-project-buffers ()
-  "Kill all visible buffers that don't belong to the current project."
+(defun tsort-tab-kill-other-project-buffers ()
+  "Kill buffers outside the current buffer's project or directory context."
   (interactive)
   (if-let ((pr (project-current)))
       (let* ((root
@@ -1064,12 +1286,31 @@ or workspace commands that do not go through `project-switch-project'."
                scope)))
         (dolist (b targets)
           (kill-buffer b))
-        (message "Killed %d non-project buffers" (length targets)))
-    (tsort-tab-kill-other-buffers)))
+        (message "Killed %d buffers outside project %s"
+                 (length targets)
+                 (project-root pr)))
+    (let* ((curr (current-buffer))
+           (curr-dir (tsort-tab--buffer-default-directory curr))
+           (targets
+            (cl-remove-if
+             (lambda (b)
+               (or (eq b curr)
+                   (tsort-tab--same-default-directory-p b curr-dir)))
+             (tsort-tab--kill-scope-buffers))))
+      (dolist (b targets)
+        (kill-buffer b))
+      (message "Killed %d buffers outside %s"
+               (length targets)
+               (or curr-dir default-directory)))))
+
+(define-obsolete-function-alias
+  'tsort-tab-kill-non-project-buffers
+  'tsort-tab-kill-other-project-buffers
+  "0.3.0")
 
 ;;;###autoload
 (defun tsort-tab-kill-project-buffers ()
-  "Kill all buffers in the current project."
+  "Kill buffers in the current buffer's project or directory context."
   (interactive)
   (if-let ((pr (project-current)))
       (let* ((root
@@ -1084,7 +1325,16 @@ or workspace commands that do not go through `project-switch-project'."
         (message "Killed %d project buffers: %s"
                  (length targets)
                  (project-root pr)))
-    (message "Current buffer is not in a project; killed 0 project buffers")))
+    (let* ((curr-dir (tsort-tab--buffer-default-directory (current-buffer)))
+           (targets
+            (cl-remove-if-not
+             (lambda (b) (tsort-tab--same-default-directory-p b curr-dir))
+             (tsort-tab--kill-scope-buffers))))
+      (dolist (b targets)
+        (kill-buffer b))
+      (message "Killed %d buffers in %s"
+               (length targets)
+               (or curr-dir default-directory)))))
 
 ;;;###autoload
 (defun tsort-tab-kill-unmanaged-non-hidden-buffers ()
