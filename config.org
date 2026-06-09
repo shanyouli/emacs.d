@@ -1364,6 +1364,29 @@ tasks."
 (after! projectile
   (defalias 'doom-project-ignored-p 'my-project-ignored-p))
 #+end_src
+让 C-x 1 支持 redo,
+@see https://emacsredux.com/blog/2026/04/07/stealing-from-the-best-emacs-configs/
+#+begin_src emacs-lisp
+(use-package! winner
+  :hook (window-setup . winner-mode)
+  :config
+  (defun toggle-delete-other-windows ()
+    "Delete other windows in frame if any, or restore previous window config."
+    (interactive)
+    (if (and winner-mode (equal (selected-window) (next-window)))
+        (winner-undo)
+      (delete-other-windows)))
+  (map! "C-x 1" #'toggle-delete-other-windows))
+#+end_src
+- 放在 ffap 到主机名
+#+begin_src emacs-lisp
+(setopt ffap-machine-p-known 'reject)
+#+end_src
+- 自动为 ~#!~ 开头的文件在保存后授予执行权限
+#+begin_src emacs-lisp
+(add-hook 'after-save-hook
+          #'executable-make-buffer-file-executable-if-script-p)
+#+end_src
 *** autoload 对应快捷按键
 #+begin_src emacs-lisp
 (map! "C-M-\\" :desc "indent" #'indent-region-or-buffer
@@ -2295,6 +2318,14 @@ matches case insensitively."
 (use-package! rimel
   :defer t
   :init
+  (defadvice! my-toggle-input-method-a (&rest _)
+    "once load rimel"
+    :before #'toggle-input-method
+    (when (and (not (featurep 'rimel))
+               (string= "rimel" default-input-method))
+      (require 'rimel nil t))
+    (advice-remove 'toggle-input-method #'my-toggle-input-method-a))
+
   (setopt default-input-method "rimel")
   :hook (insert-translated-name-active . (lambda ()
                                            (when (and (not (featurep 'rimel))
@@ -3015,20 +3046,20 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
   (custom-set-variables '(separedit-default-mode 'org-mode)))
 #+end_src
 ** disable mouse
-不用鼠标操作 emacs
+不用鼠标操作 emacs inhibit-mouse
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! disable-mouse)
+(package! inhibit-mouse)
 #+end_src
 #+begin_src emacs-lisp
-(use-package! disable-mouse
-  :hook (doom-first-buffer-hook . global-disable-mouse-mode)
-  :config
-  (after! evil
-    (mapc #'disable-mouse-in-keymap
-        (list evil-motion-state-map
-              evil-normal-state-map
-              evil-visual-state-map
-              evil-insert-state-map))))
+(use-package! inhibit-mouse
+  :hook (doom-first-buffer-hook . inhibit-mouse-mode)
+  :custom
+  ;; Disable highlighting of clickable text such as URLs and hyperlinks when
+  ;; hovered by the mouse pointer.
+  (inhibit-mouse-adjust-mouse-highlight t)
+
+  ;; Disables the use of tooltips (show-help-function) during mouse events.
+  (inhibit-mouse-adjust-show-help-function t))
 #+end_src
 ** noflet
 用来，当我退出 emacs 时，不会提示有一些子命令正在运行, 参考来源 [[https://github.com/manateelazycat/lazycat-emacs/blob/8087ff9be53e94f1c82d5d58002667db9529262a/site-lisp/config/init-generic.el#L135][manateelazycat/init-generic.el]]
@@ -4094,41 +4125,6 @@ macos 中自动化的一门脚本语言
   :config (+nushell-common-config 'nu-ts-mode))
 #+end_src
 ** TODO python
-*** 格式化
-**** 格式化工具
-安装
-#+begin_src bash :tangle "no"
-# ruff 可以使用 pip 安装或官方安装命令安装
-pip install ruff # brew install ruff
-
-
-## black 可以使用 pip 安装或官方安装命令安装
-pip install black --user # or `brew install black`
-
-## yabai 同样
-pip install yapf # brew install yapf
-
-# 格式化命令
-ruff format
-black
-yapf
-#+end_src
-使用
-#+begin_src emacs-lisp :tangle "lang/pyfmt.el" :comments no
-;;; lang/pyfmt.el -*- lexical-binding: t; -*-
-
-(reformatter-define python-format :program "ruff" :args '("format" "-"))
-;; (reformatter-define python-format :program "yapf" )
-;; (reformatter-define python-format :program "black" :args '("-"))
-(defun python-format-region-or-buffer ()
-    "python format region or buffer."
-    (interactive)
-    (save-excursion
-      (if (region-active-p)
-          (call-interactively #'python-format-region)
-        (when (fboundp 'py-isort-buffer) (py-isort-buffer))
-        (call-interactively #'python-format-buffer))))
-#+end_src
 ** TODO nix
 ** conf 配置文件
 - toml 格式化
