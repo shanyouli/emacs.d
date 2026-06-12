@@ -1875,6 +1875,9 @@ Macos 上借助系统自带的进行主题切换
 (use-package! tsort-tab
   :hook (doom-init-ui . tsort-tab-mode)
   :config
+  (add-to-list 'tsort-tab-project-scope-commands '+workspace-switch)
+  (add-to-list 'tsort-tab-project-scope-commands 'projectile-switch-project)
+  (setopt tsort-tab-project-scope-on-switch t)
   (map! :map tsort-tab-mode-map
         :g "M-1" (λ! (tsort-tab-select-tab-by-index 1))
         :g "M-2" (λ! (tsort-tab-select-tab-by-index 2))
@@ -4126,12 +4129,6 @@ macos 中自动化的一门脚本语言
 #+end_src
 ** TODO python
 ** TODO nix
-** conf 配置文件
-- toml 格式化
-#+begin_src emacs-lisp :tangle (if (executable-find "taplo") "yes" "no")
-(after! conf-mode
-  (set-formatter! 'taplo '("taplo" "format") :modes '(conf-toml-mode)))
-#+end_src
 ** ass-mode
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! ass-mode :recipe (:host github :repo "disbeliever/ass-mode"))
@@ -4156,18 +4153,6 @@ macos 中自动化的一门脚本语言
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! ssh-config-mode)
 #+end_src
-
-** other
-一些使用 doom 自带配置的，某些修改
-*** fennel 使用
-使用 fnlfmt 工具进行格式化
-#+begin_src emacs-lisp :tangle (if (executable-find "fnlfmt") "yes" "no")
-(use-package! fennel-mode
-  :defer t
-  :config
-  (set-formatter! 'fnlfmt '("fnlfmt"  "-") :modes '(fennel-mode)))
-
-#+end_src
 ** markdown
 更友好的 ~markdown~ indent
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -4176,6 +4161,29 @@ macos 中自动化的一门脚本语言
 #+begin_src emacs-lisp
 (use-package! markdown-indent-mode
   :hook (markdown-mode . markdown-indent-mode))
+#+end_src
+** other
+一些使用 doom 自带配置的，某些修改
+- fennel 使用 fnlfmt 工具进行格式化
+#+begin_src emacs-lisp :tangle (if (executable-find "fnlfmt") "yes" "no")
+(use-package! fennel-mode
+  :defer t
+  :config
+  (set-formatter! 'fnlfmt '("fnlfmt"  "-") :modes '(fennel-mode)))
+#+end_src
+- toml 使用 taplo 进行格式化
+#+begin_src emacs-lisp :tangle (if (executable-find "taplo") "yes" "no")
+(after! conf-mode
+  (set-formatter! 'taplo '("taplo" "format") :modes '(conf-toml-mode)))
+#+end_src
+- typescript, javascript 使用 biome 进行格式化
+#+begin_src emacs-lisp :tangle (if (executable-find "biome") "yes" "no")
+(after! (:or typescript-mode typescript-ts-mode js)
+  (set-formatter! 'biome
+    :modes '(typescript-mode
+             typescript-ts-mode
+             js-ts-mode
+             js-mode)))
 #+end_src
 * Org Mode
 :properties:
