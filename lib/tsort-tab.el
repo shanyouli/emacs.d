@@ -29,6 +29,14 @@
 
 ;; Version: 5.0
 
+;; 2026-06-09:
+;;       fix: keep project scope switch advice synchronized with runtime command list changes and late-loaded commands
+;;       fix: support projectile-switch-project and Doom +workspace-switch without treating workspace names as project roots
+;;       fix: avoid probing remote project roots with project-current during project scope normalization
+;;       test: expand ERT coverage for project scope, buffer lifecycle, kill commands, auto-width, and mode cleanup
+;;       fix: silence tsort-tab-stress byte-compile warnings with explicit cross-file declarations
+;;       change: move ERT and stress runner files under tests/
+;;
 ;; 2026-06-06:
 ;;       fix: prevent killed buffers and deleted frame state from being retained indefinitely
 ;;       fix: bound auto-width memoization cache to avoid unbounded growth with dynamic tab names
@@ -234,7 +242,10 @@ buffer whose `default-directory' belongs to the target project can instead call
 
 (defvar tsort-tab--idle-reward-timer nil)
 (defvar tsort-tab--project-scope-advised-commands nil)
+(defvar tsort-tab--project-scope-advice-functions nil)
 (defvar tsort-tab--project-scope-option-watcher-active nil)
+(defvar tsort-tab--project-scope-commands-watcher-active nil)
+(defvar tsort-tab--project-scope-after-load-hook-active nil)
 (defvar tsort-tab--project-scope-option-applied :tsort-tab--unset)
 (defvar tsort-tab--frame-state-table (make-hash-table :test #'eql))
 (defvar tsort-tab--buffer-state-table (make-hash-table :test #'eql))
@@ -453,6 +464,47 @@ buffer whose `default-directory' belongs to the target project can instead call
   (when (boundp 'tab-bar-new-button-show)
     (set 'tab-bar-new-button-show value)))
 
+(defun tsort-tab--advice-add-once (symbol where function)
+  "Add FUNCTION advice to SYMBOL at WHERE unless it is already present."
+  (unless (advice-member-p function symbol)
+    (advice-add symbol where function)))
+
+(defun tsort-tab--positive-number (value fallback)
+  "Return VALUE when it is a positive number, otherwise FALLBACK."
+  (if (and (numberp value) (> value 0))
+      value
+    fallback))
+
+(defun tsort-tab--elapsed-seconds (since now)
+  "Return elapsed seconds from SINCE to NOW, clamped at zero."
+  (max 0 (- now since)))
+
+(defun tsort-tab--normalize-path (path &optional directory)
+  "Return normalized PATH, avoiding remote truename probes.
+When DIRECTORY is non-nil, return the result as a directory name."
+  (condition-case nil
+      (let* ((expanded (expand-file-name path))
+             (normalized (if (file-remote-p expanded)
+                             expanded
+                           (file-truename expanded))))
+        (if directory
+            (file-name-as-directory normalized)
+          normalized))
+    (error nil)))
+
+(defun tsort-tab--path-in-directory-p (path root)
+  "Return non-nil when PATH is under ROOT without probing remote paths."
+  (let ((normalized-path (or (tsort-tab--normalize-path path)
+                             (expand-file-name path)))
+        (normalized-root (or (tsort-tab--normalize-path root t)
+                             (file-name-as-directory (expand-file-name root)))))
+    (condition-case nil
+        (if (or (file-remote-p normalized-path)
+                (file-remote-p normalized-root))
+            (string-prefix-p normalized-root normalized-path)
+          (file-in-directory-p normalized-path normalized-root))
+      (error nil))))
+
 ;;; --- Frequency System ---
 
 (defun tsort-tab--on-enter ()
@@ -465,8 +517,10 @@ buffer whose `default-directory' belongs to the target project can instead call
       (when (and tsort-tab-enable-decay
                  last-leave
                  (> freq 0))
-        (let* ((dt (- now last-leave))
-               (decay (* (/ dt tsort-tab-idle-decay-interval)
+        (let* ((dt (tsort-tab--elapsed-seconds last-leave now))
+               (decay (* (/ dt (tsort-tab--positive-number
+                                tsort-tab-idle-decay-interval
+                                1))
                          tsort-tab-idle-decay)))
           (tsort-tab--buffer-state-put buf :freq (max 0 (- freq decay)))))
       (tsort-tab--buffer-state-put buf :last-enter now))))
@@ -478,9 +532,11 @@ buffer whose `default-directory' belongs to the target project can instead call
            (last-enter (tsort-tab--buffer-state-get buf :last-enter))
            (freq (or (tsort-tab--buffer-state-get buf :freq) 0)))
       (when last-enter
-        (let* ((dt (min (- now last-enter)
+        (let* ((dt (min (tsort-tab--elapsed-seconds last-enter now)
                         tsort-tab-max-stat-time)))
-          (setq freq (+ freq (* (/ dt tsort-tab-stay-interval)
+          (setq freq (+ freq (* (/ dt (tsort-tab--positive-number
+                                        tsort-tab-stay-interval
+                                        1))
                                 tsort-tab-stay-increment)))
           (when (> dt tsort-tab-idle-threshold)
             (setq freq (+ freq tsort-tab-idle-reward))))
@@ -495,8 +551,12 @@ buffer whose `default-directory' belongs to the target project can instead call
       (let* ((base (or (tsort-tab--buffer-state-get buf :freq) 0))
              (last-enter (tsort-tab--buffer-state-get buf :last-enter)))
         (if last-enter
-            (+ base (* (/ (- (truncate (float-time)) last-enter)
-                          tsort-tab-stay-interval)
+            (+ base (* (/ (tsort-tab--elapsed-seconds
+                           last-enter
+                           (truncate (float-time)))
+                          (tsort-tab--positive-number
+                           tsort-tab-stay-interval
+                           1))
                        tsort-tab-stay-increment))
           base))
     0))
@@ -514,7 +574,7 @@ buffer whose `default-directory' belongs to the target project can instead call
                 (freq (or (tsort-tab--buffer-state-get buf :freq) 0)))
             (when (and last-enter
                        (null last-idle)
-                       (> (- now last-enter)
+                       (> (tsort-tab--elapsed-seconds last-enter now)
                           tsort-tab-idle-threshold))
               (tsort-tab--buffer-state-put buf :freq (+ freq tsort-tab-idle-reward))
               (tsort-tab--buffer-state-put buf :last-idle now))))))))
@@ -544,21 +604,98 @@ buffer whose `default-directory' belongs to the target project can instead call
   (or (tsort-tab-is-magit-p buf)
       (tsort-tab--hide-buffer-p buf)))
 
+(defun tsort-tab--hidden-buffer-name-p (name)
+  "Return non-nil when NAME should be hidden by built-in name rules."
+  (and (stringp name)
+       (> (length name) 0)
+       (or (cl-some (lambda (prefix) (string-prefix-p prefix name))
+                    '(" *" "*" "► Doom"))
+           (eq (aref name 0) ?\s))))
+
 (defun tsort-tab--project-root (project)
   "Return normalized root directory for PROJECT."
-  (file-name-as-directory
-   (file-truename (expand-file-name (project-root project)))))
+  (tsort-tab--normalize-path (project-root project) t))
+
+(defun tsort-tab--normalize-directory-root (path)
+  "Return normalized root directory for PATH."
+  (tsort-tab--normalize-path path t))
 
 (defun tsort-tab--normalize-project-root (project-or-root)
   "Return normalized root directory for PROJECT-OR-ROOT."
   (cond
    ((stringp project-or-root)
-    (if-let ((project (project-current nil project-or-root)))
-        (tsort-tab--project-root project)
-      (file-name-as-directory
-       (file-truename (expand-file-name project-or-root)))))
+    (let ((expanded (expand-file-name project-or-root)))
+      (if (file-remote-p expanded)
+          (tsort-tab--normalize-directory-root expanded)
+        (if-let ((project (ignore-errors (project-current nil expanded))))
+            (or (tsort-tab--project-root-from-object project)
+                (tsort-tab--normalize-directory-root expanded))
+          (tsort-tab--normalize-directory-root expanded)))))
    (project-or-root
     (tsort-tab--project-root project-or-root))))
+
+(defun tsort-tab--project-root-from-object (project)
+  "Return normalized project root for PROJECT, or nil."
+  (when project
+    (condition-case nil
+        (tsort-tab--project-root project)
+      (error nil))))
+
+(defun tsort-tab--directory-root (path)
+  "Return normalized root for PATH when PATH names a directory."
+  (when (stringp path)
+    (let ((expanded (expand-file-name path)))
+      (when (or (file-remote-p expanded)
+                (file-directory-p expanded))
+        (tsort-tab--normalize-directory-root expanded)))))
+
+(defun tsort-tab--project-scope-root-candidate (value)
+  "Return normalized project scope root for VALUE when it is plausible."
+  (cond
+   ((stringp value)
+    (tsort-tab--directory-root value))
+   (value
+    (tsort-tab--project-root-from-object value))))
+
+(defun tsort-tab--project-scope-root-from-args (args)
+  "Return the first plausible project root found in ARGS."
+  (cl-some #'tsort-tab--project-scope-root-candidate args))
+
+(defun tsort-tab--project-scope-doom-workspace-root ()
+  "Return Doom workspace project root when available."
+  (when (and (fboundp '+workspace-current)
+             (fboundp 'persp-parameter))
+    (tsort-tab--project-scope-root-candidate
+     (ignore-errors
+       (funcall 'persp-parameter
+                '+workspace-project
+                (funcall '+workspace-current))))))
+
+(defun tsort-tab--project-scope-workspace-name-args-p (args)
+  "Return non-nil when ARGS look like a workspace switch by name."
+  (cl-some (lambda (arg)
+             (and (stringp arg)
+                  (not (tsort-tab--directory-root arg))))
+           args))
+
+(defun tsort-tab--project-scope-current-project-root (&optional prefer-workspace)
+  "Return the best project root for the current post-switch context."
+  (or (and prefer-workspace
+           (tsort-tab--project-scope-doom-workspace-root))
+      (tsort-tab--project-root-from-object (ignore-errors (project-current nil)))
+      (when (fboundp 'projectile-project-root)
+        (tsort-tab--directory-root
+         (ignore-errors (funcall 'projectile-project-root))))
+      (tsort-tab--project-scope-doom-workspace-root)))
+
+(defun tsort-tab--project-scope-workspace-command-p (command)
+  "Return non-nil when COMMAND should prefer workspace project metadata."
+  (memq command '(+workspace-switch)))
+
+(defun tsort-tab--project-scope-prefer-workspace-p (command args)
+  "Return non-nil when COMMAND and ARGS indicate a workspace switch."
+  (or (tsort-tab--project-scope-workspace-command-p command)
+      (tsort-tab--project-scope-workspace-name-args-p args)))
 
 (defun tsort-tab--frame-project-root (&optional frame)
   "Return project scope root for FRAME."
@@ -586,9 +723,7 @@ buffer whose `default-directory' belongs to the target project can instead call
                 cached
               (let ((result
                      (condition-case nil
-                         (not (file-in-directory-p
-                               (file-truename (expand-file-name path))
-                               root))
+                         (not (tsort-tab--path-in-directory-p path root))
                        (error nil))))
                 (when (hash-table-p cache)
                   (puthash key result cache))
@@ -600,9 +735,7 @@ buffer whose `default-directory' belongs to the target project can instead call
       t
     (with-current-buffer buf
       (let ((name (buffer-name buf)))
-        (or (cl-some (lambda (p) (string-prefix-p p name))
-                     '(" *" "*" "► Doom"))
-            (eq (aref name 0) ?\s)
+        (or (tsort-tab--hidden-buffer-name-p name)
             (tsort-tab--no-tab-buffer-p buf)
             (cl-some (lambda (f) (funcall f buf))
                      tsort-tab-hide-buffer-functions))))))
@@ -610,26 +743,21 @@ buffer whose `default-directory' belongs to the target project can instead call
 (defun tsort-tab--non-hidden-buffer-p (buf)
   "Return non-nil when BUF name does not start with a space."
   (and (buffer-live-p buf)
-       (let ((name (buffer-name buf)))
-         (and (stringp name)
-              (> (length name) 0)
-              (not (eq (aref name 0) ?\s))))))
+       (not (tsort-tab--hidden-buffer-name-p (buffer-name buf)))))
 
 (defun tsort-tab--extra-non-hidden-buffers ()
   "Return non-hidden buffers not managed by `tsort-tab-visible-buffers'."
   (cl-remove-if
    (lambda (b)
      (or (memq (tsort-tab--buffer-id-existing b) tsort-tab--visible-buffer-ids)
-         (not (tsort-tab--non-hidden-buffer-p b))))
+         (not (tsort-tab--non-hidden-buffer-p b))
+         (tsort-tab-hide-p b)))
    (buffer-list)))
 
 (defun tsort-tab--kill-scope-buffers ()
   "Return buffers to be evaluated by kill commands."
   (tsort-tab--prune-dead-buffers)
-  (let ((managed (copy-sequence
-                  (if (tsort-tab--project-scope-active-p)
-                      (tsort-tab--display-buffers)
-                    (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids)))))
+  (let ((managed (copy-sequence (tsort-tab--display-buffers))))
     (if tsort-tab-kill-include-unmanaged-non-hidden-buffers
         (delete-dups
          (append managed
@@ -642,9 +770,7 @@ buffer whose `default-directory' belongs to the target project can instead call
     (let ((dir default-directory))
       (and (stringp dir)
            (condition-case nil
-               (file-in-directory-p
-                (file-truename (expand-file-name dir))
-                root)
+               (tsort-tab--path-in-directory-p dir root)
              (error nil))))))
 
 (defun tsort-tab--buffer-default-directory (buf)
@@ -652,10 +778,7 @@ buffer whose `default-directory' belongs to the target project can instead call
   (tsort-tab-with-buffer buf
     (let ((dir default-directory))
       (and (stringp dir)
-           (condition-case nil
-               (file-name-as-directory
-                (file-truename (expand-file-name dir)))
-             (error nil))))))
+           (tsort-tab--normalize-path dir t)))))
 
 (defun tsort-tab--same-default-directory-p (buf dir)
   "Return non-nil when BUF's `default-directory' equals DIR."
@@ -702,17 +825,16 @@ Uses stable reordering: only move forward if frequency is strictly higher."
 (defun tsort-tab--display-buffers (&optional frame)
   "Return buffers to display for FRAME."
   (let ((target-frame (or frame (selected-frame))))
-    (if (tsort-tab--project-scope-active-p target-frame)
-        (let ((tsort-tab--project-scope-filter-cache
-               (or tsort-tab--project-scope-filter-cache
-                   (make-hash-table :test #'equal))))
-          (cl-remove-if
-           (lambda (buf)
-             (or (not (buffer-live-p buf))
-                 (tsort-tab-hide-p buf)
-                 (tsort-tab--out-of-project-scope-p buf target-frame)))
-           (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids)))
-      (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids))))
+    (let ((tsort-tab--project-scope-filter-cache
+           (and (tsort-tab--project-scope-active-p target-frame)
+                (or tsort-tab--project-scope-filter-cache
+                    (make-hash-table :test #'equal)))))
+      (cl-remove-if
+       (lambda (buf)
+         (or (not (buffer-live-p buf))
+             (tsort-tab-hide-p buf)
+             (tsort-tab--out-of-project-scope-p buf target-frame)))
+       (tsort-tab--resolve-buffer-ids tsort-tab--visible-buffer-ids)))))
 
 (defun tsort-tab--display-hide-p (buf &optional frame)
   "Return non-nil if BUF should be temporarily displayed for FRAME."
@@ -750,7 +872,13 @@ Uses stable reordering: only move forward if frequency is strictly higher."
         (tsort-tab--frame-state-put f :last-buffer curr)
         (let* ((project-scoped (tsort-tab--project-scope-active-p f))
                (hide-p (tsort-tab-hide-p curr))
-               (c-vis (not hide-p))
+               ;; project scope 下，作用域外的 buffer 视同 hide buffer：
+               ;; 仅在激活时由 refresh-frame 临时显示，绝不并入全局可见列表，
+               ;; 也不参与频率统计，避免污染其它 frame 与清除 scope 后泄漏。
+               (out-of-scope (and project-scoped
+                                  (not hide-p)
+                                  (tsort-tab--out-of-project-scope-p curr f)))
+               (c-vis (and (not hide-p) (not out-of-scope)))
                (c-no-tab (and hide-p (tsort-tab--suppress-active-tab-p curr f)))
                (c-hid (and hide-p (not c-no-tab)))
                (p-alive (and prev (buffer-live-p prev)))
@@ -939,6 +1067,13 @@ Uses stable reordering: only move forward if frequency is strictly higher."
      ((not (natnump limit))
       nil)
      (t
+      (setq tsort-tab--auto-width-cache-order
+            (cl-remove-if-not
+             (lambda (key)
+               (not (eq (gethash key tab-bar--auto-width-hash
+                                  :tsort-tab--missing)
+                        :tsort-tab--missing)))
+             tsort-tab--auto-width-cache-order))
       (while (> (hash-table-count tab-bar--auto-width-hash) limit)
         (let ((oldest (car (last tsort-tab--auto-width-cache-order))))
           (if (not oldest)
@@ -1033,7 +1168,9 @@ the original tab object.  The cache is bounded by
   (tsort-tab--prune-dead-frame-state)
   (when (hash-table-p tab-bar--auto-width-hash)
     (clrhash tab-bar--auto-width-hash))
-  (setq tsort-tab--auto-width-cache-order nil)
+  (setq tsort-tab--auto-width-cache-order nil
+        tsort-tab--buffer-resolution-cache nil
+        tsort-tab--project-scope-filter-cache nil)
   (when (called-interactively-p 'interactive)
     (message "tsort-tab caches cleared")))
 
@@ -1216,26 +1353,79 @@ the original tab object.  The cache is bounded by
       (when target
         (tsort-tab--select-tab-buffer target)))))
 
+(defun tsort-tab--apply-project-scope-after-switch (command args)
+  "Update project scope after COMMAND returns with ARGS."
+  (when (and tsort-tab-mode tsort-tab-project-scope-on-switch)
+    (if-let ((root (or (tsort-tab--project-scope-root-from-args args)
+                       (tsort-tab--project-scope-current-project-root
+                        (tsort-tab--project-scope-prefer-workspace-p
+                         command
+                         args)))))
+        (tsort-tab-set-project-scope root)
+      (tsort-tab-clear-project-scope))))
+
 (defun tsort-tab--advice-project-switch (&rest args)
   "Update project scope after a project switch command."
-  (when (and tsort-tab-mode tsort-tab-project-scope-on-switch)
-    (when-let ((project-or-root (or (car args)
-                                    (project-current nil))))
-      (tsort-tab-set-project-scope project-or-root))))
+  (tsort-tab--apply-project-scope-after-switch nil args))
 
-(defun tsort-tab--install-project-scope-advice ()
-  "Install project scope advice for configured commands."
-  (dolist (command tsort-tab-project-scope-commands)
-    (when (and (functionp command)
-               (not (memq command tsort-tab--project-scope-advised-commands)))
-      (advice-add command :after #'tsort-tab--advice-project-switch)
-      (push command tsort-tab--project-scope-advised-commands))))
+(defun tsort-tab--project-scope-advice-function (command)
+  "Return the after-advice function installed for COMMAND."
+  (or (cdr (assq command tsort-tab--project-scope-advice-functions))
+      (let ((fn (lambda (&rest args)
+                  (tsort-tab--apply-project-scope-after-switch command args))))
+        (push (cons command fn) tsort-tab--project-scope-advice-functions)
+        fn)))
+
+(defun tsort-tab--project-scope-advice-installed-p (command)
+  "Return non-nil when COMMAND still has its `tsort-tab' advice."
+  (when-let ((fn (cdr (assq command tsort-tab--project-scope-advice-functions))))
+    (advice-member-p fn command)))
+
+(defun tsort-tab--project-scope-effective-commands (&optional commands)
+  "Return project scope commands including known low-level switch helpers."
+  (let (effective)
+    (dolist (command (or commands tsort-tab-project-scope-commands))
+      (when (symbolp command)
+        (if (eq command 'projectile-switch-project)
+            (push 'projectile-switch-project-by-name effective)
+          (push command effective))))
+    (delete-dups (nreverse effective))))
 
 (defun tsort-tab--remove-project-scope-advice ()
   "Remove project scope advice from configured commands."
   (dolist (command tsort-tab--project-scope-advised-commands)
-    (advice-remove command #'tsort-tab--advice-project-switch))
-  (setq tsort-tab--project-scope-advised-commands nil))
+    (when-let ((fn (cdr (assq command tsort-tab--project-scope-advice-functions))))
+      (advice-remove command fn)))
+  (setq tsort-tab--project-scope-advised-commands nil
+        tsort-tab--project-scope-advice-functions nil))
+
+(defun tsort-tab--sync-project-scope-advice (enabled &optional commands)
+  "Synchronize project scope advice for COMMANDS when ENABLED."
+  (if enabled
+      (let ((effective (tsort-tab--project-scope-effective-commands commands)))
+        (dolist (command (copy-sequence tsort-tab--project-scope-advised-commands))
+          (unless (memq command effective)
+            (when-let ((fn (cdr (assq command tsort-tab--project-scope-advice-functions))))
+              (advice-remove command fn))
+            (setq tsort-tab--project-scope-advised-commands
+                  (delq command tsort-tab--project-scope-advised-commands))
+            (setq tsort-tab--project-scope-advice-functions
+                  (assq-delete-all command tsort-tab--project-scope-advice-functions))))
+        (dolist (command effective)
+          (when (and (fboundp command)
+                     (not (tsort-tab--project-scope-advice-installed-p command)))
+            (advice-add command :after
+                        (tsort-tab--project-scope-advice-function command)))
+          (when (and (fboundp command)
+                     (not (memq command tsort-tab--project-scope-advised-commands)))
+            (push command tsort-tab--project-scope-advised-commands))))
+    (tsort-tab--remove-project-scope-advice)))
+
+(defun tsort-tab--project-scope-after-load (_file)
+  "Retry project scope advice synchronization after a library is loaded."
+  (when (and tsort-tab-mode
+             tsort-tab--project-scope-option-applied)
+    (tsort-tab--sync-project-scope-advice t)))
 
 (defun tsort-tab--sync-project-scope-option (enabled &optional force)
   "Apply the project scope runtime option ENABLED."
@@ -1244,9 +1434,7 @@ the original tab object.  The cache is bounded by
                (or force
                    (not (eq enabled-value
                             tsort-tab--project-scope-option-applied))))
-      (if enabled-value
-          (tsort-tab--install-project-scope-advice)
-        (tsort-tab--remove-project-scope-advice))
+      (tsort-tab--sync-project-scope-advice enabled-value)
       (setq tsort-tab--project-scope-option-applied enabled-value)
       (let ((tsort-tab-project-scope-on-switch enabled-value))
         (dolist (frame (frame-list))
@@ -1257,6 +1445,22 @@ the original tab object.  The cache is bounded by
   (when (memq operation '(set let unlet))
     (tsort-tab--sync-project-scope-option newval)))
 
+(defun tsort-tab--project-scope-commands-watcher (_symbol newval operation _where)
+  "Synchronize project scope advice after command list changes."
+  (when (and (memq operation '(set let unlet))
+             tsort-tab-mode
+             tsort-tab--project-scope-option-applied)
+    (tsort-tab--sync-project-scope-advice t newval)))
+
+(defun tsort-tab--project-scope-commands-watcher-count ()
+  "Return installed `tsort-tab-project-scope-commands' watcher count."
+  (cl-count #'tsort-tab--project-scope-commands-watcher
+            (get-variable-watchers 'tsort-tab-project-scope-commands)))
+
+(defun tsort-tab--project-scope-after-load-hook-count ()
+  "Return installed `tsort-tab' after-load hook count."
+  (cl-count #'tsort-tab--project-scope-after-load after-load-functions))
+
 (defun tsort-tab--install-project-scope-option-watcher ()
   "Install watcher for runtime project scope option changes."
   (unless (> (tsort-tab--project-scope-watcher-count) 0)
@@ -1265,6 +1469,20 @@ the original tab object.  The cache is bounded by
      #'tsort-tab--project-scope-option-watcher))
   (setq tsort-tab--project-scope-option-watcher-active t))
 
+(defun tsort-tab--install-project-scope-commands-watcher ()
+  "Install watcher for project scope command list changes."
+  (unless (> (tsort-tab--project-scope-commands-watcher-count) 0)
+    (add-variable-watcher
+     'tsort-tab-project-scope-commands
+     #'tsort-tab--project-scope-commands-watcher))
+  (setq tsort-tab--project-scope-commands-watcher-active t))
+
+(defun tsort-tab--install-project-scope-after-load-hook ()
+  "Install hook to retry project scope advice after packages load."
+  (unless (> (tsort-tab--project-scope-after-load-hook-count) 0)
+    (add-hook 'after-load-functions #'tsort-tab--project-scope-after-load))
+  (setq tsort-tab--project-scope-after-load-hook-active t))
+
 (defun tsort-tab--remove-project-scope-option-watcher ()
   "Remove watcher for runtime project scope option changes."
   (while (> (tsort-tab--project-scope-watcher-count) 0)
@@ -1272,6 +1490,20 @@ the original tab object.  The cache is bounded by
      'tsort-tab-project-scope-on-switch
      #'tsort-tab--project-scope-option-watcher))
   (setq tsort-tab--project-scope-option-watcher-active nil))
+
+(defun tsort-tab--remove-project-scope-commands-watcher ()
+  "Remove watcher for project scope command list changes."
+  (while (> (tsort-tab--project-scope-commands-watcher-count) 0)
+    (remove-variable-watcher
+     'tsort-tab-project-scope-commands
+     #'tsort-tab--project-scope-commands-watcher))
+  (setq tsort-tab--project-scope-commands-watcher-active nil))
+
+(defun tsort-tab--remove-project-scope-after-load-hook ()
+  "Remove project scope after-load retry hook."
+  (while (> (tsort-tab--project-scope-after-load-hook-count) 0)
+    (remove-hook 'after-load-functions #'tsort-tab--project-scope-after-load))
+  (setq tsort-tab--project-scope-after-load-hook-active nil))
 
 (defun tsort-tab-set-project-scope (&optional project-or-root frame)
   "Scope `tsort-tab' in FRAME to PROJECT-OR-ROOT.
@@ -1282,6 +1514,7 @@ or workspace commands that do not go through `project-switch-project'."
   (let* ((target-frame (or frame (selected-frame)))
          (project (or project-or-root (project-current t)))
          (root (tsort-tab--normalize-project-root project)))
+    (setq tsort-tab--project-scope-filter-cache nil)
     (tsort-tab--frame-state-put target-frame :project-root root)
     (tsort-tab--ensure-global-visible-buffer
      (tsort-tab--get-active-buffer target-frame))
@@ -1293,6 +1526,7 @@ or workspace commands that do not go through `project-switch-project'."
   "Clear the frame-local project scope for FRAME."
   (interactive)
   (let ((target-frame (or frame (selected-frame))))
+    (setq tsort-tab--project-scope-filter-cache nil)
     (tsort-tab--frame-state-put target-frame :project-root nil)
     (when tsort-tab-mode
       (tsort-tab--refresh-frame target-frame))))
@@ -1321,16 +1555,23 @@ or workspace commands that do not go through `project-switch-project'."
     (tsort-tab--on-enter))
   (unless tsort-tab--idle-reward-timer
     (setq tsort-tab--idle-reward-timer
-          (run-at-time t tsort-tab-idle-threshold #'tsort-tab--idle-reward-tick)))
+          (run-at-time t
+                       (tsort-tab--positive-number tsort-tab-idle-threshold 1)
+                       #'tsort-tab--idle-reward-tick)))
   (add-hook 'kill-buffer-hook #'tsort-tab--on-kill-buffer)
   (add-hook 'buffer-list-update-hook #'tsort-tab--sync-buffers)
   (add-hook 'delete-frame-functions #'tsort-tab--forget-frame-state)
   (add-hook 'after-make-frame-functions #'tsort-tab--on-frame-created)
   (add-hook 'enable-theme-functions #'tsort-tab-apply-theme)
-  (advice-add 'tab-bar-auto-width :around #'tsort-tab--advice-auto-width)
-  (advice-add 'tab-bar-close-tab :around #'tsort-tab--advice-close)
-  (advice-add 'tab-bar-select-tab :around #'tsort-tab--advice-select-tab)
+  (tsort-tab--advice-add-once
+   'tab-bar-auto-width :around #'tsort-tab--advice-auto-width)
+  (tsort-tab--advice-add-once
+   'tab-bar-close-tab :around #'tsort-tab--advice-close)
+  (tsort-tab--advice-add-once
+   'tab-bar-select-tab :around #'tsort-tab--advice-select-tab)
   (tsort-tab--install-project-scope-option-watcher)
+  (tsort-tab--install-project-scope-commands-watcher)
+  (tsort-tab--install-project-scope-after-load-hook)
   (tsort-tab--sync-project-scope-option tsort-tab-project-scope-on-switch t)
   (tsort-tab-apply-theme)
   (tab-bar-mode 1))
@@ -1346,6 +1587,8 @@ or workspace commands that do not go through `project-switch-project'."
   (advice-remove 'tab-bar-close-tab #'tsort-tab--advice-close)
   (advice-remove 'tab-bar-select-tab #'tsort-tab--advice-select-tab)
   (tsort-tab--remove-project-scope-option-watcher)
+  (tsort-tab--remove-project-scope-commands-watcher)
+  (tsort-tab--remove-project-scope-after-load-hook)
   (tsort-tab--remove-project-scope-advice)
   (setq
    tab-bar-separator tsort-tab--orig-separator
@@ -1366,7 +1609,9 @@ or workspace commands that do not go through `project-switch-project'."
   (clrhash tsort-tab--frame-state-table)
   (when (hash-table-p tab-bar--auto-width-hash)
     (clrhash tab-bar--auto-width-hash))
-  (setq tsort-tab--auto-width-cache-order nil)
+  (setq tsort-tab--auto-width-cache-order nil
+        tsort-tab--buffer-resolution-cache nil
+        tsort-tab--project-scope-filter-cache nil)
   (setq tsort-tab--enabled nil)
   (unless tsort-tab--orig-tab-bar-mode
     (tab-bar-mode -1)))
@@ -1406,10 +1651,12 @@ or workspace commands that do not go through `project-switch-project'."
           (if hid
               (cons act display-buffers)
             display-buffers))
-         (target (nth (1- idx) lst)))
+         (target (and (integerp idx)
+                      (> idx 0)
+                      (nth (1- idx) lst))))
     (if (buffer-live-p target)
         (switch-to-buffer target)
-      (message "Index %d out of range" idx))))
+      (message "Index %S out of range" idx))))
 
 ;;;###autoload
 (defun tsort-tab-kill-other-buffers ()
@@ -1437,17 +1684,19 @@ or workspace commands that do not go through `project-switch-project'."
            (tsort-tab--display-buffers))))
     (dolist (b targets)
       (kill-buffer b))
-    (message "Killed %d buffers with .%s extension" (length targets) ext)))
+    (message "Killed %d buffers %s"
+             (length targets)
+             (if ext
+                 (format "with .%s extension" ext)
+               "without extension"))))
 
 ;;;###autoload
 (defun tsort-tab-kill-other-project-buffers ()
   "Kill buffers outside the current buffer's project or directory context."
   (interactive)
-  (if-let ((pr (project-current)))
-      (let* ((root
-              (file-name-as-directory
-               (file-truename (expand-file-name (project-root pr)))))
-             (curr (current-buffer))
+  (if-let* ((pr (ignore-errors (project-current)))
+            (root (tsort-tab--project-root-from-object pr)))
+      (let* ((curr (current-buffer))
              (scope (tsort-tab--kill-scope-buffers))
              (targets
               (cl-remove-if
@@ -1483,11 +1732,9 @@ or workspace commands that do not go through `project-switch-project'."
 (defun tsort-tab-kill-project-buffers ()
   "Kill buffers in the current buffer's project or directory context."
   (interactive)
-  (if-let ((pr (project-current)))
-      (let* ((root
-              (file-name-as-directory
-               (file-truename (expand-file-name (project-root pr)))))
-             (targets
+  (if-let* ((pr (ignore-errors (project-current)))
+            (root (tsort-tab--project-root-from-object pr)))
+      (let* ((targets
               (cl-remove-if-not
                (lambda (b) (tsort-tab--buffer-in-project-root-p b root))
                (tsort-tab--kill-scope-buffers))))
