@@ -818,26 +818,35 @@ cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创
 ** 生成 doom-user-dir 下 lib 的 autoload
 利用 doom-profile-generators 的特性为 当前路径下的 lib 目录下危文件中含有 ~;;;###autoload~ 生成 autoload 内容，实现懒加载
 #+begin_src emacs-lisp
-(defun my-profile--user-loaddefs-lib ()
-  `((defun my--startup-user-loaddefs-lib ()
-      (let ((load-in-progress t))
-        ,@(doom-autoloads--scan
-           (append (doom-glob doom-user-dir "lib/*.el")
-                   (cl-loop for dir
-                            in (append (doom-module-load-path)
-                                       (list doom-user-dir))
-                            if (doom-glob dir "autoload.el") collect (car it)
-                            if (doom-glob dir "autoload/*.el") append it)
-                   (mapcan #'doom-glob doom-autoloads-files))
-           nil)))))
+(defun doom-user-profile--generate-loaddefs-modules (_profile)
+  "Generate a precomputed autoloads file `100-custom.auto.el' for user customizations.
+The file contains all autoloads from:
+- ~/.doom.d/lib/*.el
+- autoload.el and autoload/*.el in module load paths and user dir
+- Additional files listed in `doom-autoloads-files'."
+  (doom-file-write
+   "99-custom.auto.el"
+   `((defun doom--startup-user-loaddefs-modules (_profile)
+       ,@(doom-autoloads--scan
+          (append (doom-glob doom-user-dir "lib/*.el")
+                  (cl-loop for dir
+                           in (append (doom-module-load-path :all t)
+                                      (list doom-user-dir))
+                           if (doom-glob dir "autoload.el") collect (car it)
+                           if (doom-glob dir "autoload/*.el") append it))
+          nil))
+     (add-hook 'doom-startup-functions #'doom--startup-user-loaddefs-modules 100))))
+;; (let* ((target (expand-file-name "lib/profiles.el" doom-core-dir))
+;;        (fn nil))
+;;   (setq fn (lambda (load-file)
+;;              (when (string-equal (file-truename load-file) target)
+;;                (push 'doom-profile--generate-loaddefs-modules
+;;                      doom-profile-generate-functions))))
+;;   (add-hook 'after-load-functions fn))
+(when (featurep 'doom-profile)
+(require 'doom-profile))
+(push 'doom-user-profile--generate-loaddefs-modules doom-profile-generate-functions)
 
-(let* ((target (expand-file-name "lib/profiles.el" doom-core-dir))
-       (fn nil))
-  (setq fn (lambda (load-file)
-             (when (string-equal (file-truename load-file) target)
-               (push '("100-custom.auto.el" my-profile--user-loaddefs-lib my--startup-user-loaddefs-lib)
-                     doom-profile-generators))))
-  (add-hook 'after-load-functions fn))
 #+end_src
 * 基础配置
 创建语法绑定可以稍微加速一个配置文件运行
