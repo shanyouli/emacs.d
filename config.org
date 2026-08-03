@@ -171,7 +171,7 @@ snippets          ; my elves. They type so I don't have to
 - Emacs 内置功能增强 ::
 #+name: doom-emacs
  #+begin_src emacs-lisp
-dired             ; making dired pretty [functional]
+(dired +icons +dirvish)             ; making dired pretty [functional]
 electric          ; smarter, keyword-based electric-indent
 (ibuffer +icons)        ; interactive buffer management
 undo             ; persistent, smarter undo for your inevitable mistakes
@@ -183,7 +183,8 @@ vc                ; version-control and Emacs, sitting in a tree
 ;; eshell            ; the elisp shell that works everywhere
 ;;shell             ; simple shell REPL for Emacs
 ;;term              ; basic terminal emulator for Emacs
-vterm             ; the best terminal emulation in Emacs
+;; vterm             ; the best terminal emulation in Emacs
+ghostel
 #+end_src
 - 检测 :: 可以告诉我哪里不对，但我觉得我应该先好好背背单词或者看看 PEP8
   #+name: doom-checkers
@@ -887,8 +888,8 @@ The file contains all autoloads from:
       long-line-threshold 1000
       large-hscroll-threshold 1000
       syntax-wholeline-max 1000)
-
-(setopt initial-major-mode 'emacs-lisp-mode)
+;; 设置 scratch 的默认 major-mode
+(setopt initial-major-mode 'text-mode)
 #+end_src
 - 常用目录设置
 #+begin_src emacs-lisp
@@ -2157,18 +2158,18 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 ** ai-code
 AI cmd line 集合工具
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! ai-code)
+;; (package! ai-code)
 #+end_src
 #+begin_src emacs-lisp
-(use-package! ai-code
-  :init
-  (map! (:leader (:desc "ai code" "o I" #'ai-code-menu)))
-  :defer t
-  :config
-  (ai-code-set-backend 'codex)
-  (setq ai-code-auto-test-type 'ask-me)
-  (after! 'eval (ai-code-backends-infra-evil-setup))
-  (after! 'magit (ai-code-magit-setup-transients)))
+;; (use-package! ai-code
+;;   :init
+;;   (map! (:leader (:desc "ai code" "o I" #'ai-code-menu)))
+;;   :defer t
+;;   :config
+;;   (ai-code-set-backend 'codex)
+;;   (setq ai-code-auto-test-type 'ask-me)
+;;   (after! 'eval (ai-code-backends-infra-evil-setup))
+;;   (after! 'magit (ai-code-magit-setup-transients)))
 #+end_src
 * 工具
 ** common
@@ -2358,6 +2359,9 @@ matches case insensitively."
 #+end_src
 
 *** Dired
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! dirvish :built-in 'prefer)
+#+end_src
 #+begin_src emacs-lisp
 (after! dired
   (use-package! dired-async
@@ -2376,16 +2380,13 @@ matches case insensitively."
   (when IS-MAC
     (when-let (ls (executable-find "ls"))
       (unless (string-prefix-p "/bin/ls" ls)
-        (setq dired-listing-switches (string-join (list "-ahl" "-v" "--group-directories-first") " "))
+        ;; HACK: "-v" some not like gnuls
+        (setq dired-listing-switches (string-join (list "-ahl" "--group-directories-first") " "))
         (setq insert-directory-program ls)))))
 
-(use-package! dirvish
-  :defer t
-  :after-call dired-noselect dired dired-jump
-  :init (after! dired (dirvish-override-dired-mode))
-  :config
+(after! dirvish
   (setq dirvish-use-mode-line nil
-        dirvish-use-header-line nil
+        ;; dirvish-use-header-line nil
         dirvish-cache-dir (concat doom-cache-dir "dirvish/")
         dirvish-hide-details nil)
   (set-popup-rule! "^ ?\\*Dirvish.*" :ignore t)
@@ -2406,11 +2407,12 @@ matches case insensitively."
         :ng "M-e" #'dirvish-emerge-menu
         :map dired-mode-map
         "C-c C-r" #'dirvish-rsync)
-  (setq dirvish-attributes '(file-size collapse nerd-icons)) ; git-msg
-  (when (modulep! :ui vc-gutter)
-    (push 'vc-state dirvish-attributes))
-  (when (featurep 'diredfl)
-    (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode)))
+  ;; (setq dirvish-attributes '(file-size collapse nerd-icons)) ; git-msg
+  ;; (when (modulep! :ui vc-gutter)
+  ;;   (push 'vc-state dirvish-attributes))
+  ;; (when (featurep 'diredfl)
+  ;;   (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode))
+  )
 #+end_src
 更好的使用 emacs 编辑文件名
 #+begin_src emacs-lisp
@@ -2571,40 +2573,27 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
     :desc "Toggle Eshell popup" "e" #'aweshell-dedicated-toggle
     :desc "Toggle Eshell" "E" #'aweshell-toggle)))
 #+end_src
-*** vterm
+*** ghostel
 #+begin_quote
-As good as terminal emulation gets in Emacs
+一个基于 libghostty-vt 的终端模拟器模块
 #+end_quote
-有限使用系统工具安装在使用 nix 包管理器时
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! vterm :built-in 'prefer)
+(package! ghostel :built-in 'prefer)
 #+end_src
-VTerm 的安装相对麻烦一些，需要编译一些依赖。当然对于 Unix 用户，用系统库更加方便！
 #+begin_src emacs-lisp
-
-(use-package! vterm
-  :commands (my/vterm-toggle)
-  :init
-  (setopt vterm-module-cmake-args "-DUSE_SYSTEM_LIBVTERM=yes")
-  (map! :nvie "s-0" #'my/vterm-toggle)
+(use-package! ghostel
+  :defer t
+  :functions ghostel-send-key
   :config
-  (map! :map vterm-mode-map "C-\\" 'toggle-input-method)
-  ;; Finally, add update-pwd to the list of commands that Emacs is allowed to execute from vterm
-  (add-to-list 'vterm-eval-cmds '("update-pwd" (lambda (path) (setq default-directory path))))
-
-  (defvar my--vterm-last-buffer nil)
-
-  (defun my/vterm-toggle ()
+  (defun my/ghostel-send-C-k-and-kill ()
+    "Send `C-k' to ghostel.
+Like normal Emacs `C-k'. kill to end of line and put content in kill-ring."
     (interactive)
-    (let* ((cbuffer (current-buffer))
-           (vtermb "*vterm*"))
-      (if (and my--vterm-last-buffer
-               (string= (buffer-name cbuffer) vtermb))
-          (switch-to-buffer my--vterm-last-buffer)
-        (setq my--vterm-last-buffer cbuffer)
-        (if (get-buffer vtermb)
-            (switch-to-buffer vtermb)
-          (call-interactively #'+vterm/here))))))
+    (kill-ring-save (point) (line-end-position))
+    (ghostel-send-key "k" "ctrl"))
+  (add-to-list 'project-switch-commands '(ghostel-project "Ghostel") t)
+  (add-to-list 'project-switch-commands '(ghostel-project-list-buffers "Ghostel buffers") t)
+  (add-to-list 'ghostel-eval-cmds '("magit-status-setup-buffer" magit-status-setup-buffer)))
 #+end_src
 *** eat
 在 macos 打开 eat 出现类似 不支持 eat-truecolor 的错误请执行 M+x ~eat-compile-terminfo~[fn:7]
