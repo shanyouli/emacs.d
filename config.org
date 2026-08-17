@@ -844,9 +844,9 @@ The file contains all autoloads from:
 ;;                (push 'doom-profile--generate-loaddefs-modules
 ;;                      doom-profile-generate-functions))))
 ;;   (add-hook 'after-load-functions fn))
-(when (featurep 'doom-profile)
-(require 'doom-profile))
-(push 'doom-user-profile--generate-loaddefs-modules doom-profile-generate-functions)
+(if (require 'doom-profiles nil t)
+    (push 'doom-user-profile--generate-loaddefs-modules doom-profile-generate-functions))
+
 
 #+end_src
 * 基础配置
@@ -2413,19 +2413,6 @@ matches case insensitively."
   ;; (when (featurep 'diredfl)
   ;;   (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode))
   )
-#+end_src
-更好的使用 emacs 编辑文件名
-#+begin_src emacs-lisp
-(use-package! wdired
-  :commands  (wdired-change-to-wdired-mode)
-  :config
-  (defadvice! my-wdired-exit-a (&rest _)
-    :after  '(wdired-abort-changes wdired-finish-edit)
-    (dired-hide-details-mode -1))
-
-  (defadvice! my*wdired-change-to-wdired-mode-a (&rest _)
-    :before #'wdired-change-to-wdired-mode
-    (dired-hide-details-mode 1)))
 #+end_src
 *** Vertico
 #+begin_src emacs-lisp
