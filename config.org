@@ -816,27 +816,26 @@ cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创
             :around #'(lambda (orig-fn &rest args)
                         (quiet! (apply orig-fn args))))
 #+end_src
+
 ** 生成 doom-user-dir 下 lib 的 autoload
 利用 doom-profile-generators 的特性为 当前路径下的 lib 目录下危文件中含有 ~;;;###autoload~ 生成 autoload 内容，实现懒加载
 #+begin_src emacs-lisp
-(defun doom-user-profile--generate-loaddefs-modules (_profile)
-  "Generate a precomputed autoloads file `100-custom.auto.el' for user customizations.
+(defun doom-profile--user-loaddefs-libs (_profile)
+  "Generate a precomputed autoloads file `100-user-module-loaddefs.init.el' for user customizations.
 The file contains all autoloads from:
 - ~/.doom.d/lib/*.el
 - autoload.el and autoload/*.el in module load paths and user dir
 - Additional files listed in `doom-autoloads-files'."
   (doom-file-write
-   "99-custom.auto.el"
+   "100-user-module-loaddefs.init.el"
    `((defun doom--startup-user-loaddefs-modules (_profile)
-       ,@(doom-autoloads--scan
-          (append (doom-glob doom-user-dir "lib/*.el")
-                  (cl-loop for dir
-                           in (append (doom-module-load-path :all t)
-                                      (list doom-user-dir))
-                           if (doom-glob dir "autoload.el") collect (car it)
-                           if (doom-glob dir "autoload/*.el") append it))
-          nil))
+       ,@(doom-loaddefs-scan
+          (doom-glob doom-user-dir "lib/*.el")
+          (cl-loop for dir in (list doom-user-dir)
+                   if (doom-glob dir "autoload.el") collect (car it)
+                   if (doom-glob dir "autoload/*.el") append it)))
      (add-hook 'doom-startup-functions #'doom--startup-user-loaddefs-modules 100))))
+
 ;; (let* ((target (expand-file-name "lib/profiles.el" doom-core-dir))
 ;;        (fn nil))
 ;;   (setq fn (lambda (load-file)
@@ -845,7 +844,7 @@ The file contains all autoloads from:
 ;;                      doom-profile-generate-functions))))
 ;;   (add-hook 'after-load-functions fn))
 (if (require 'doom-profiles nil t)
-    (push 'doom-user-profile--generate-loaddefs-modules doom-profile-generate-functions))
+    (push 'doom-profile--user-loaddefs-libs doom-profile-generate-functions))
 
 
 #+end_src
@@ -1814,8 +1813,13 @@ Macos 上借助系统自带的进行主题切换
  :defer t
   :commands (mini-echo-mode)
  :init
+ (require 'eieio)
  (add-transient-hook! #'doom-init-theme-h
    (when (display-graphic-p)
+;; Emacs 31+ 不再预加载 eieio，而 mini-echo-segments 的编译产物会调用
+;; eieio-oset（with-slots 里 setf slot-value 的展开产物），若不提前加载
+;; 会在启用 mini-echo-mode 时报 `void-function eieio-oset'。
+    (require 'eieio)
     (mini-echo-mode +1)))
  :config
  (setq
@@ -1860,7 +1864,67 @@ Macos 上借助系统自带的进行主题切换
        ('treesit--explorer-tree-mode
         '(:both ("evil" "major-mode" "treesit-explorer")))
        ('xwidget-webkit-mode '(:both ("evil" "major-mode" "xwidget")))
-       (_ nil)))))
+       (_ nil))))
+ ;;; Pi agent 活动状态 segment（放在 use-package mini-echo 的 :config 里，
+;;; 或整体包一层 (with-eval-after-load 'mini-echo ...)）
+
+(defvar my-pi-echo-phase-alist
+  '(("thinking" "nf-cod-lightbulb"           mini-echo-cyan)
+    ("replying" "nf-cod-comment_discussion"  mini-echo-green)
+    ("running"  "nf-cod-debug_alt"           mini-echo-yellow)
+    ("compact"  "nf-cod-archive"             mini-echo-gray))
+  "Pi 阶段 → (阶段名 nf-cod Codicon 图标名 mini-echo 颜色 face)。")
+
+(defvar my-pi-echo-phase nil
+  "被跟踪的 pi 会话阶段，形如 (CHAT-BUFFER . \"thinking\")。
+nil 或 CHAT-BUFFER 已死亡时隐藏 segment。")
+
+(defun my-pi-echo-set-phase (chat-buf _input-buf _old-phase new-phase _reason)
+  "`pi-coding-agent-activity-phase-functions' 的回调（5 参数 abnormal hook）。
+记录最新非 idle 阶段；并直接调用 `mini-echo-update-overlays' 强制重绘，
+解决空 overlay 不刷新的冷启动问题（定时器 `mini-echo-update' 会跳过
+after-string 为空的 overlay）。"
+  (if (and (member new-phase '("thinking" "replying" "running" "compact"))
+           (buffer-live-p chat-buf))
+      (setq my-pi-echo-phase (cons chat-buf new-phase))
+    ;; idle / teardown / reset：仅当空闲的是被跟踪的会话时才清除
+    (when (eq chat-buf (car my-pi-echo-phase))
+      (setq my-pi-echo-phase nil)))
+  (when (bound-and-true-p mini-echo-mode)
+    (mini-echo-update-overlays)))
+
+(with-eval-after-load 'pi-coding-agent
+  (add-hook 'pi-coding-agent-activity-phase-functions #'my-pi-echo-set-phase))
+
+(mini-echo-define-segment "pi"
+  "Pi agent 活动状态（thinking/replying/running/compact）。"
+  :fetch
+  (when-let* ((buf+phase my-pi-echo-phase)
+              (chat-buf (car buf+phase))
+              ((buffer-live-p chat-buf))     ; 会话 buffer 被杀则隐藏
+              (phase (cdr buf+phase))
+              (row (assoc phase my-pi-echo-phase-alist #'equal)))
+    (let* ((face (nth 2 row))
+           (icon (if (fboundp 'nerd-icons-codicon)
+                     (nerd-icons-codicon (nth 1 row))
+                   "🦬")))                   ; 无 nerd-icons 时的 emoji 兜底
+      (concat icon
+              (propertize (concat " " phase) 'face face)))))
+
+;; 挂到全局临时段：所有 buffer 的 echo 区可见；phase 为 nil 时 fetch 为空自动隐藏
+(unless (member "pi" (plist-get mini-echo-temporary-rule :both))
+  (setq mini-echo-temporary-rule
+        (plist-put mini-echo-temporary-rule :both
+                   (append (plist-get mini-echo-temporary-rule :both) '("pi")))))
+
+;; mini-echo-mode 已启用时立即刷新段清单缓存（幂等）
+(when (bound-and-true-p mini-echo-mode)
+  (mini-echo-ensure)
+  ;; 清掉各 buffer 已 memoize 的 selected-rule，让新段立即生效
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (setq mini-echo--selected-rule nil)))
+  (mini-echo-update-overlays)))
 #+end_src
 *** doom-line
 #+begin_src emacs-lisp
@@ -2153,6 +2217,85 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 (package! shell-maker)
 (package! acp)
 (package! agent-shell)
+#+end_src
+
+** pi
+将 emacs 作为 pi agent 的前端
+@see https://www.vandee.art/blog/2026-04-19-my-agent-practice-with-pi-in-emacs.html
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! pilish)
+#+end_src
+#+begin_src emacs-lisp
+(use-package! pilish
+  :commands (my/ai-shell-command pilish)
+  :custom
+  (pi-coding-agent-evil-integration t   ; Evil 集成开关（Doom 必开）
+   pi-coding-agent-evil-chat-state 'motion ; 聊天缓冲初始状态
+   pi-coding-agent-evil-input-state 'insert  ; 输入缓冲初始状态
+   pi-coding-agent-evil-disable-snipe t      ; 释放 f 给 fork，防 snipe 遮蔽
+   pi-coding-agent-evil-copy-raw-markdown t ; evil yank 保留原始 markdown
+   pi-coding-agent-thinking-display 'hidden           ; 完成思考折叠为 stub；流式思考仍可见
+   pi-coding-agent-input-window-height 0.25        ; 输入窗占 25% 高度
+   pi-coding-agent-input-window-display 'on-demand    ; 发送后隐藏输入窗；M-x pi-coding-agent-open-input 重开
+   pi-coding-agent-copy-raw-markdown t              ; 复制保留代码围栏/加粗（贴文档用）
+   pi-coding-agent-visit-file-other-window nil      ; 换窗格访问文件，和聊天并存
+   pi-coding-agent-input-markdown-highlighting t     ; 输入缓冲 markdown 高亮
+   pi-coding-agent-hot-tail-turn-count 4            ; 更多 turn 保持表格重排/工具折叠活性
+   pi-coding-agent-essential-grammar-action 'prompt) ; 缺文法静默安装，免打扰
+  :config
+  ;; simple ai code shell command
+(defun my/ai-shell-command (prompt)
+  "Execute ai command asynchronously and display the output."
+  (interactive "sAI prompt: ")
+  (let* ((command-name "pi")
+         (output-buffer-name "*AI Output*")
+         (output-buffer (get-buffer-create output-buffer-name))
+         (shell-program (or (getenv "SHELL") shell-file-name))
+         ;; Use shell-quote-argument
+         (command-str (format "%s --no-session -p %s" command-name (shell-quote-argument prompt))))
+    (with-current-buffer output-buffer
+      (setq buffer-read-only nil)
+      (erase-buffer)
+      (setq-local header-line-format (format "AI Output for prompt: %s" prompt)))
+    ;; (display-buffer output-buffer) ; Show the buffer immediately
+    (message "AI command running asynchronously...")
+    ;; Start the async process
+    (let ((process (start-process "ai-process"
+                                  output-buffer-name
+                                  shell-program
+                                  "-lc"
+                                  command-str)))
+      ;; Store command-name for sentinel
+      (process-put process :command-name command-name)
+      ;; Set a function to be called when the process finishes
+      (set-process-sentinel process #'my/ai-process-sentinel))))
+
+(defun my/ai-process-sentinel (process _event)
+  "Sentinel for the ai async process. Handles success and error cases."
+  (when (memq (process-status process) '(exit signal))
+    (let* ((buffer (process-buffer process))
+           (exit-code (process-exit-status process))
+           (command-name (process-get process :command-name)))
+      (cond
+       ;; Case 1: Process failed (non-zero exit code)
+       ((/= exit-code 0)
+        (kill-buffer buffer)
+        (if (= exit-code 127)
+            (message "Error: '%s' command not found. Please ensure it's in your shell's PATH." command-name)
+          (message "Error: AI command failed with exit code %d." exit-code)))
+
+       ;; Case 2: Process succeeded but produced no output
+       ((zerop (with-current-buffer buffer (buffer-size)))
+        (kill-buffer buffer)
+        (message "AI command finished with no output."))
+
+       ;; Case 3: Success
+       (t
+        (with-current-buffer buffer
+          (setq buffer-read-only t)
+          (goto-char (point-min)))
+        (display-buffer buffer)
+        (message "AI command finished.")))))))
 #+end_src
 
 ** ai-code
