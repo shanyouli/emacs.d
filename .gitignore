@@ -18,3 +18,4 @@ filycheck_*.el
 /autoload/init-*.el
 /autoload/tsort-tab.el
 /.agent-shell/
+/.agents/

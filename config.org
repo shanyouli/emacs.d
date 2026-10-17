@@ -567,7 +567,7 @@ path the new root of the generated path."
            (cond ((or (eq evil-state 'insert) (eq evil-state 'emacs))
                   (toggle-input-method))
                  (t
-                  (evil-insert-state)
+                  (unless (active-minibuffer-window) (evil-insert-state))
                   (toggle-input-method)))
            (cond
               (current-input-method
