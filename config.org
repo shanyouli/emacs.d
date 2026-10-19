@@ -560,27 +560,23 @@ path the new root of the generated path."
 #+begin_src emacs-lisp
 ;;;###autoload
 (defun +toggle-input-method ()
-    "避免误触开启输入法."
-    (interactive)
-    (cond ((bound-and-true-p evil-mode)
-           ;; evil-mode
-           (cond ((or (eq evil-state 'insert) (eq evil-state 'emacs))
-                  (toggle-input-method))
-                 (t
-                  (unless (active-minibuffer-window) (evil-insert-state))
-                  (toggle-input-method)))
-           (cond
-              (current-input-method
-               ;; evil-escape and pyim may conflict
-               ;; @see https://github.com/redguardtoo/emacs.d/issues/629
-               (evil-escape-mode -1)
-               (message "IME on!"))
-              (t
-               (evil-escape-mode 1)
-               (message "IME off!"))))
-          (t
-           ;; NOT Evil-mode
-           (toggle-input-method))))
+  "避免误触开启输入法."
+  (interactive)
+  (let ((evil-p (bound-and-true-p evil-mode))
+        ;; `toggle-input-method' 不会改变 minibuffer 状态，提前求值即可复用
+        (in-minibuffer-p (minibuffer-window-active-p (selected-window))))
+    ;; 非 insert/emacs state 时先进入 insert state（minibuffer 中除外）
+    (when (and evil-p
+               (not (memq evil-state '(insert emacs)))
+               (not in-minibuffer-p))
+      (evil-insert-state))
+    (toggle-input-method)
+    (when evil-p
+      ;; evil-escape and pyim may conflict
+      ;; @see https://github.com/redguardtoo/emacs.d/issues/629
+      (evil-escape-mode (if current-input-method -1 1))
+      (unless in-minibuffer-p
+        (message "IME %s!" (if current-input-method "on" "off"))))))
 #+end_src
 - my-project-ignored-p
 #+begin_src emacs-lisp
