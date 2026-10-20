@@ -1616,18 +1616,10 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
   :autoload (nerd-icons-mdicon nerd-icons-codicon)
   :init
   (map! :leader  :desc "nerd" "in" #'nerd-icons-insert)
-  (defadvice! +my-set-ligatures-a (&rest _)
-    :before #'set-ligatures!
-    (cl-callf append +ligatures-extra-symbols
-              (list :arrow_left (nerd-icons-mdicon "nf-md-arrow_left")
-                    :arrow_right (nerd-icons-mdicon "nf-md-arrow_right")
-                    :arrow_lr (nerd-icons-mdicon "nf-md-arrow_left_right")
-                    :ellipsis (nerd-icons-mdicon "nf-md-dots_horizontal")
-                    :properties (nerd-icons-codicon "nf-cod-symbol_property")
-                    :end (nerd-icons-mdicon "nf-md-arrow_collapse_right")
-                    :crypt (nerd-icons-mdicon "nf-md-key")
-                    :idcard (nerd-icons-mdicon "nf-md-id_card")))
-    (advice-remove #'set-ligatures! '+my-set-ligatures-a))
+  ;; 这里曾有个 +my-set-ligatures-a 建议，向 +ligatures-extra-symbols 追加
+  ;; :arrow_* / :ellipsis / :idcard / :properties / :end / :crypt 八个字形。
+  ;; 它是本配置里唯一为 ligature 提供这些 key 的地方，而 org 的符号现已全部
+  ;; 交给 org-modern，不再设 set-ligatures!，故删除（git 历史可查）。
   :custom
   (nerd-icons-font-family "Symbols Nerd Font Mono")
   :config
@@ -4410,7 +4402,7 @@ Protesilaos 写了一篇 [[https://protesilaos.com/codelog/2021-01-26-git-diff-h
        ;; org-export-in-background t             ; run export processes in external emacs process
        org-catch-invisible-edits 'smart       ; try not to accidently do weird stuff in invisible regions
        org-export-with-sub-superscripts '{}   ; don't treat lone _ / ^ as sub/superscripts, require _{} / ^{}
-       org-hide-emphasis-markers t            ; 自动隐藏 ~a~, ++,__,==,**
+       ;; org-hide-emphasis-markers 由 Doom 的 +pretty 负责（contrib/pretty.el:16），不再重复设置
        org-special-ctrl-a/e t)
 
 (setq org-hugo-base-dir my-blog-dir)
@@ -4470,6 +4462,10 @@ Optional for Org-mode file: `LINK'."
 (setq org-file-apps '(("\\.png\\'" . default)
                       (auto-mode   . emacs)
                       (directory . emacs)
+                      ;; Doom 在 +org-init-hacks-h 里用 add-to-list 追加了
+                      ;; (remote . emacs)（lang/org/config.el:587），下面这个
+                      ;; 全量 setq 会把它抹掉，所以手动抄回。
+                      (remote . emacs)
                       ("\\.mm\\'" . default)
                       ("\\.x?html?\\'" . default)
                       ("\\.pdf\\'" . emacs)
@@ -4480,10 +4476,8 @@ Optional for Org-mode file: `LINK'."
                       ("\\.pptx?\\'" . default)
                       ("\\.docx?\\'" . default)))
 #+end_src
-使用 utf8 显示
-#+begin_src emacs-lisp
-(setq org-pretty-entities t)
-#+end_src
+=org-pretty-entities=（实体替换，如 =\alpha= → α）不是 =org-modern= 的职责（=org-modern.el= 里
+没有处理它），这里不再自配；Doom 的 =+pretty=（=contrib/pretty.el:17=）已经设为 =t=。
 允许字母列表
 #+begin_src emacs-lisp
 (setq org-list-allow-alphabetical t
@@ -4500,6 +4494,9 @@ Optional for Org-mode file: `LINK'."
 (setq org-image-actual-width '(500))
 #+end_src
 插入新的标题是在当前位置还是在标题行后
+与 Doom 默认值相反：Doom 在 =+org-init-keybinds-h= 里设为 =t=（=lang/org/config.el:669=），
+新标题会插到当前子树之后。这里保留 =nil=（插在当前位置/子树内），代价是 Doom 的
+=S-RET= / =C-RET= / =C-S-RET= 系列键位的行为与上游文档描述不一致。
 #+begin_src emacs-lisp
 (setq org-insert-heading-respect-content nil)
 #+end_src
@@ -4600,6 +4597,9 @@ org 自带的 todo,done,引用块美化
 (setq org-highlight-latex-and-related '(native script entities))
 #+end_src
 默认使用 overview 的模式展示标题行
+与 Doom 默认值不同：Doom 用 =nil=（=lang/org/config.el:129=）是为了尊重文件里的
+=#+startup: hideblocks=、=ARCHIVE= 子树和 =VISIBILITY= 属性；设为 ='overview= 后所有
+文件默认只显示顶层标题（文件里的 =#+startup:= 仍可局部覆盖）。
 #+begin_src emacs-lisp
 (setq org-startup-folded 'overview)
 #+end_src
@@ -4656,7 +4656,9 @@ org 自带的 todo,done,引用块美化
                           '((43 . "➤")
                             (45 . "–")
                             (42 . "•")))
-        org-modern-todo-faces '(("TODO" :inverse-video t :inherit org-todo)
+        org-modern-todo-faces '(;; NEXT 来自上面 agenda 段的 org-todo-keywords 兜底，Doom 默认没有它
+                                ("TODO" :inverse-video t :inherit org-todo)
+                                ("NEXT" :inverse-video t :inherit +org-todo-active)
                                 ("PROJ" :inverse-video t :inherit +org-todo-project)
                                 ("STRT" :inverse-video t :inherit +org-todo-active)
                                 ("[-]"  :inverse-video t :inherit +org-todo-active)
@@ -4667,7 +4669,9 @@ org 自带的 todo,done,引用块美化
                                 ("NO"   :inverse-video t :inherit +org-todo-cancel))
         org-modern-footnote (cons nil (cadr org-script-display))
         org-modern-progress 12
-        org-modern-priority nil
+        ;; 优先级图标：org buffer 由 org-modern-mode 渲染，agenda buffer 由
+        ;; org-modern-agenda（org-modern.el:945）渲染，两边同一套 alist。
+        org-modern-priority '((?A . "⚡") (?B . "↑") (?C . "↓") (?D . "☕") (?E . "❓"))
         org-modern-horizontal-rule (make-string 36 ?─)
         ;; 使用 org-modern 自带的取代 org-tag 和 org-agenda-tags
         org-tags-column 0
@@ -4724,46 +4728,32 @@ org 自带的 todo,done,引用块美化
   (setq org-appear-inside-latex t))
 #+end_src
 *** 符号配置
-用来更改于折叠项目的字符
+四个曾自配的显示符号，处理原则：=org-modern= 能管的交给它，管不到的回 Doom 默认。
++ =org-ellipsis=（折叠指示符）→ =org-modern= 不处理（=org-modern.el= 里没有 =ellipsis=，也不接管
+  =prettify-symbols=）→ 不再自配，回到 Doom =:editor fold= 模块的默认值 =+fold-ellipsis=
+  （=editor/fold/config.el:3=，即 =" [...] "=）
++ =org-hide-emphasis-markers=（隐藏 =*bold*= 的星号）→ 同上，不由 org-modern 管；Doom 的 =+pretty=
+  已设为 =t=（=contrib/pretty.el:16=），删掉重复设置后行为不变
++ =org-pretty-entities=（实体替换）→ 同上，=contrib/pretty.el:17= 已设为 =t=
++ 优先级图标 → =org-modern= 完全能管：org buffer 走 =org-modern--priority=，
+  agenda buffer 走 =org-modern-agenda=（=org-modern.el:945-951=，其中就有
+  =(when org-modern-priority …)=；Doom 的 =contrib/pretty.el:12= 已把它挂到
+  =org-agenda-finalize-hook=）。因此不再需要 =org-fancy-priorities=，已删除。
 #+begin_src emacs-lisp
-(setopt org-ellipsis " ▾ "
-       org-hide-leading-stars t
-       org-priority-highest ?A
+(setopt org-hide-leading-stars t   ; Doom 默认已为 t（lang/org/config.el:115），显式无害
+       org-priority-highest ?A     ; 优先级范围属数据语义（A–E），不是显示符号，保留
        org-priority-lowest ?E)
 #+end_src
-#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
-(package! org-fancy-priorities :pin "7f677c6c14ecf05eab8e0efbfe7f1b00ae68eb1d")
-#+end_src
-#+begin_src emacs-lisp  :noweb-ref none :tangle "yes"
-(use-package! org-fancy-priorities ; priority icons
-  :hook (org-mode . org-fancy-priorities-mode)
-  :hook (org-agenda-mode . org-fancy-priorities-mode)
-  :config
-  (setopt org-fancy-priorities-list '("⚡" "↑" "↓" "☕" "❓")))
-#+end_src
-ligatures 配置,
-#+begin_src emacs-lisp :noweb-ref none :tangle "yes"
-(cl-callf append +ligatures-extra-symbols
-          (list :list_property "::" :em_dash "-"))
-(when (modulep! :lang org)
-  (defadvice! +org-init-appearance-h--no-ligatures-a ()
-    :after #'+org-init-appearance-h
-    (set-ligatures! 'org-mode nil)
-    (set-ligatures! 'org-mode
-      :list_property "::"
-      :em_dash       "---"
-      :ellipsis      "..."
-      :arrow_right   "->"
-      :arrow_left    "<-"
-      :arrow_lr      "<->"
-      :idcard        ":ID:"
-      :idcard        ":id:"
-      :properties    ":properties:"
-      :properties    ":PROPERTIES:"
-      :crypt         ":cryptkey:"
-      :end           ":end:"
-      :end ":END:")))
-#+end_src
+ligatures / 符号显示
+org 里的显示符号不再自行配置，全部交给插件层：
++ 项目符号、TODO 标签、tag、星号、优先级、表格 → =org-modern=（见上面的 ~*** org-modern~ 段）
++ block / keyword 前缀（=#+begin_src=、=#+NAME:= …）→ =org-modern-block-name=（默认 =t=）
+  与 ~org-modern-keyword~ 会把前缀设为 invisible 并用 facet/icon 代替
+
+所以这里既不设 =set-ligatures!= 也不清空：Doom 官方在 =+org-init-appearance-h= 里设的
+org ligature（=lang/org/config.el:187-199=）保持原样。因为前缀已被 org-modern 遮住，
+它们在日常使用中看不到；而一旦去掉 ~+pretty~ 或 =org-modern=，org 的显示就直接回到
+Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖的理由。
 **** table
 使用 valign 对齐 org-table
 #+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
@@ -4932,6 +4922,27 @@ ligatures 配置,
 
 ** agenda
 org todo 相关配置
+两处对 Doom 默认值的兜底：~org-todo-keywords~ 由 Doom 在 =org-load-hook= 里设置
+（=lang/org/config.el:154=），其中没有 habit capture 模板用到的 =NEXT=；~org-modules~ 被
+Doom 置为 =nil=（=lang/org/config.el:1097=，注释写明「让所有可选模块 opt-in」），
+所以 =org-habit= 永远不会随 org 加载。
+#+begin_src emacs-lisp
+;; 把 NEXT(x) 插进 Doom 第一个 TODO 序列的分流符 "|" 之前（TODO/PROJ/… 之后），
+;; 而不是新开一个 sequence——新序列必须重复写 DONE，会让 org-done-keywords
+;; 和 org-todo-keywords-1 出现重复项。x 键未被 Doom 占用（n 已给 NO(n)）。
+(let* ((seq (car org-todo-keywords))
+       (pos (cl-position "|" seq :test #'equal)))
+  (when (and pos (not (cl-find "NEXT(x)" seq :test #'equal)))
+    (setcar org-todo-keywords
+            (append (cl-subseq seq 0 pos)
+                    (list "NEXT(x)")
+                    (cl-subseq seq pos)))))
+
+;; Doom 把 org-modules 置为 nil，org-habit 不会随 org 加载，后果是 STYLE: habit、
+;; :REPEAT_TO_STATE 与一致性图全部静默失效（Doom 的 +org-habit-resize-graph-h
+;; 有 (when (featurep 'org-habit) …) 守护，所以连报错都不会有）。
+(require 'org-habit)
+#+end_src
 #+begin_src emacs-lisp
 
 ;; 专家模式选择标题栏
