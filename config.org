@@ -1968,14 +1968,15 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
         '(:both ("evil" "major-mode" "treesit-explorer")))
        ('xwidget-webkit-mode '(:both ("evil" "major-mode" "xwidget")))
        (_ nil)))
- ;; 重定义内置 major-mode 段：mode-name 前加 nerd-icons 图标。
+ ;; 重定义内置 major-mode 段：只显示 nerd-icons 图标，无图标时才退回 mode-name。
  ;; 上游实现（mini-echo-segments.el 的 "major-mode" 段）只输出纯文本 mode-name；
  ;; mini-echo-define-segment 宏用 alist-get setf 写段表，同名重定义直接覆盖，
  ;; 故 persistent-rule / temporary-rule 里所有 "major-mode" 引用无需改动。
- ;; 图标与文本分开上色：不能把整串交给 mini-echo-segment--print，
- ;; 它会用 propertize 把 face 覆盖到整串，图标自带的彩色 face 会丢。
+ ;; 图标不能经 mini-echo-segment--print 输出：它会用 propertize 把 face
+ ;; 覆盖到整串，nerd-icons 自带的彩色 face 会丢，故有图标时直接返回图标串
+ ;; （string-trim 内部用 substring，文本属性保留）。
  (mini-echo-define-segment "major-mode"
-   "Return major mode info of current buffer with nerd icon."
+   "Return major mode icon, or mode-name when no nerd icon exists."
    :fetch
    (when (bound-and-true-p mode-name)
      (let* ((name (substring-no-properties
@@ -1987,10 +1988,9 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
                          (nerd-icons-icon-for-mode major-mode
                                                    :height 0.9 :v-adjust -0.1)))))
        (if (and (stringp icon) (not (string-empty-p icon)))
-           (concat (string-trim icon)
-                   (propertize (concat " " name)
-                               'face 'mini-echo-major-mode))
-         ;; nerd-icons 未加载/无图标时退回纯文本，行为与上游一致
+           ;; 有图标：只显示图标，不拼 mode-name
+           (string-trim icon)
+         ;; nerd-icons 未加载/该 major-mode 无映射时退回纯文本 mode-name
          (mini-echo-segment--print name 'mini-echo-major-mode)))))
  ;;; Pi agent 活动状态 segment（放在 use-package mini-echo 的 :config 里，
 ;;; 或整体包一层 (with-eval-after-load 'mini-echo ...)）
