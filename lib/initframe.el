@@ -1,125 +1,224 @@
-;;; lib/initframe.el -*- lexical-binding: t; -*-
+;;; lib/initframe.el --- frame 初始化与 emacsclient frame 管理 -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; 本文件处理 Emacs 启动/新建 frame 时的尺寸初始化，并维护一个专用的
+;; emacsclient frame（带 `my-client' 参数，便于 `frame-title-format' 区分标题）。
+;;
+;; 主要入口：
+;;   `initframe-title-style'        构造 frame 标题模板（供 `frame-title-format' 的 :eval 使用）
+;;   `initframe-init-default-frame' 按显示器比例设置 frame 尺寸（像素单位）
+;;   `initframe-open-client-frame'  打开/聚焦 client frame，可选打开指定文件
+;;
+;; 用法示例（见 config.org 的 initframe 章节）：
+;;   emacsclient -e "(initframe-open-client-frame)"
+;;
+;; 注意：`initframe-title-style' 运行在 redisplay 路径上，项目名查找做了
+;; 单槽记忆化；`initframe-get-display-info' 的 `frame-monitor-attributes'
+;; 结果按 frame 缓存，frame 删除时自动清理。
+
+;;; Code:
+
+(require 'seq)
+
+(declare-function project-current "project" (&optional maybe-prompt directory))
+(declare-function project-name "project" (project))
+
+(defgroup initframe nil
+  "frame 初始化与 emacsclient frame 管理。"
+  :group 'frames
+  :prefix "initframe-")
+
+(defcustom initframe-frame-margin 20
+  "按比例设置 frame 尺寸时预留的像素边距。
+仅在 `initframe-init-default-frame' 使用 pixelwise 模式时生效。"
+  :type 'natnum
+  :group 'initframe)
+
+
+;;; 标题
+
+(defvar initframe--title-cache-dir nil
+  "标题后缀缓存对应的 `default-directory'。")
+
+(defvar initframe--title-cache-suffix nil
+  "与 `initframe--title-cache-dir' 对应的标题后缀。")
+
+(defun initframe-clear-title-cache ()
+  "清空标题后缀缓存。"
+  (setq initframe--title-cache-dir nil
+        initframe--title-cache-suffix nil))
 
 (defun initframe-get-parent-directory-name ()
-  "获取当前编辑 buffer 的父目录名"
-  (format "%s" (file-name-nondirectory (directory-file-name default-directory))))
+  "获取当前编辑 buffer 的父目录名。"
+  (file-name-nondirectory (directory-file-name default-directory)))
+
+(defun initframe--project-name (dir)
+  "返回 DIR 所属项目名；DIR 为远端路径或不属于任何项目时返回 nil。"
+  ;; 远端路径下 `project-current' 会真的去连远端，必须先短路。
+  (and (not (file-remote-p dir))
+       (require 'project nil t)
+       (ignore-errors
+         (when-let* ((prj (project-current nil dir)))
+           (project-name prj)))))
+
+(defun initframe-title-suffix ()
+  "返回标题后缀，按 `default-directory' 单槽记忆化。
+项目内为 \" - [P:项目名]\"，否则为 \" - [D:父目录名]\"。"
+  (let ((dir default-directory))
+    (if (equal dir initframe--title-cache-dir)
+        initframe--title-cache-suffix
+      (setq initframe--title-cache-dir dir
+            initframe--title-cache-suffix
+            (let ((prj (initframe--project-name dir)))
+              (if (and prj (not (string= "-" prj)))
+                  (format " - [P:%s]" prj)
+                (format " - [D:%s]" (initframe-get-parent-directory-name))))))))
+
 ;;;###autoload
 (defun initframe-title-style (name)
-  "`name' tilte 的前缀，优先使用项目名作为结尾，如果项目名不可用将使用父目录结尾"
-  (let ((prj-name (and (fboundp 'projectile-project-name)
-                      (projectile-project-name))))
-    (concat name "- %b"
-            (if (and prj-name (not (string= "-" prj-name)))
-                (format " - [P:%s]" prj-name)
-              (format " - [D:%s]" (initframe-get-parent-directory-name))))))
+  "构造 frame 标题模板：NAME 前缀 + buffer 名 + 项目/目录后缀。
+返回值含 `%b' 占位符，只有作为 `frame-title-format' 的值时才会被展开。"
+  (concat name " - %b" (initframe-title-suffix)))
 
+
+;;; 显示器尺寸
+
+(defvar initframe--monitor-cache (make-hash-table :test #'eq)
+  "FRAME -> `frame-monitor-attributes' 结果，避免反复遍历显示器列表。")
+
+(defvar initframe-client-frame nil
+  "缓存的 client frame 对象。")
+
+(defun initframe-clear-monitor-cache (&optional frame)
+  "清除 FRAME 的显示器缓存；FRAME 为 nil 时清空全部。"
+  (if frame
+      (remhash frame initframe--monitor-cache)
+    (setq initframe--monitor-cache (make-hash-table :test #'eq))))
 
 ;;;###autoload
-(defun initframe-get-display-info (&optional name)
-  "获取 emacs 所在显示器大小，当 `NAME' 为 width 表示获取 width，
-为 `height' 获取 height。 默认获取 width 和 height"
-  (let ((infos (assq 'geometry (frame-monitor-attributes))))
-    (cond ((eq name 'width) (nth 3 infos))
-          ((eq name 'height) (nth 4 infos))
-          (t (last infos 2)))))
+(defun initframe-get-display-info (&optional name frame)
+  "获取 FRAME 所在显示器尺寸（像素单位）。
+NAME 为 `width' 时返回宽度，为 `height' 时返回高度，否则返回 (WIDTH HEIGHT)。
+FRAME 默认为当前选中的 frame。"
+  (let* ((frame (or frame (selected-frame)))
+         (geom (assq 'geometry
+                     (or (gethash frame initframe--monitor-cache)
+                         (puthash frame (frame-monitor-attributes frame)
+                                  initframe--monitor-cache)))))
+    (pcase name
+      ('width  (nth 3 geom))
+      ('height (nth 4 geom))
+      (_       (list (nth 3 geom) (nth 4 geom))))))
+
+(defun initframe--forget-frame (frame)
+  "FRAME 被删除时清理与其相关的缓存。"
+  (initframe-clear-monitor-cache frame)
+  (when (eq frame initframe-client-frame)
+    (setq initframe-client-frame nil)))
+
+(add-hook 'delete-frame-functions #'initframe--forget-frame)
+
+(defun initframe--set-outer-size (frame width height)
+  "把 FRAME 的外框像素尺寸设为 WIDTH x HEIGHT。
+`set-frame-size' 的 PIXELWISE 参数指定的是文本区尺寸，而外框与文本区的
+差值会被字体度量、滚动条量化，无法直接反推。所以这里做反馈修正：
+记录请求值，按“目标 - 实际外框”逐轮调整，通常 2-3 轮内精确收敛。"
+  (let ((req-w (frame-inner-width frame))
+        (req-h (frame-inner-height frame)))
+    (dotimes (_ 4)
+      (let ((dw (- width (frame-pixel-width frame)))
+            (dh (- height (frame-pixel-height frame))))
+        (unless (and (= dw 0) (= dh 0))
+          (setq req-w (max 1 (+ req-w dw))
+                req-h (max 1 (+ req-h dh)))
+          (set-frame-size frame req-w req-h t))))))
 
 ;;;###autoload
 (defun initframe-init-default-frame (&optional frame wratio hratio)
-  "根据比例设置窗口 size，`WRATIO' 表示窗口宽度占显示器的比例，
-`HRATIO' 表示窗口高度占显示器的高度比例。
-`FRAME'是否指定窗口，默认为当期聚焦窗口."
-  (interactive)
-  (let* ((display-size (initframe-get-display-info))
-         (x-width (if wratio
-                       (truncate (- (* (car display-size) wratio) 20))
-                     (or (alist-get 'width default-frame-alist)
-                         (truncate (- (* (car display-size) 0.5) 20)))))
-         (y-height (if hratio
-                       (truncate (- (* (cadr display-size) hratio)))
-                     (or (alist-get 'height default-frame-alist)
-                         (truncate (- (* (cadr display-size) 0.5)))))))
-    (set-frame-size (or frame (selected-frame)) x-width y-height (>= width 200))))
+  "按显示器比例设置 FRAME 外框尺寸。
+WRATIO 为宽度占显示器宽度的比例，HRATIO 为高度占比，默认均为 0.5。
+FRAME 默认为当前选中的 frame。尺寸以像素为单位计算，并扣减
+`initframe-frame-margin' 作为边距。非图形 frame 直接跳过。"
+  (interactive (list nil
+                     (when current-prefix-arg 0.618)
+                     (when current-prefix-arg 0.618)))
+  (let* ((frame (or frame (selected-frame)))
+         (display-size (and (display-graphic-p frame)
+                            (initframe-get-display-info nil frame)))
+         (pw (car display-size))
+         (ph (cadr display-size)))
+    ;; 非图形 frame（tty / daemon 初始 frame）的 geometry 是字符单位，
+    ;; 不能当像素用，直接跳过。
+    (when (and (numberp pw) (numberp ph) (> pw 0) (> ph 0))
+      (initframe--set-outer-size
+       frame
+       (max 1 (- (truncate (* pw (or wratio 0.5))) initframe-frame-margin))
+       (max 1 (- (truncate (* ph (or hratio 0.5))) initframe-frame-margin))))))
 
 
-;; EmacsClient 配置
-(defvar initframe-client-frame nil "Store the generated EmacsClient frame")
-(defconst initframe-client-frame-prefix-name "EmacsClient" "指定emacs client 名称。")
-(defconst initframe-client-param 'my-client "指定属性名称")
+;;; EmacsClient frame
 
+(defconst initframe-client-frame-prefix-name "EmacsClient"
+  "emacsclient frame 的标题前缀，用于兜底识别。")
 
-(defvar initframe-client-frame-parameters
-  `((name . ,initframe-client-frame-prefix-name)
-    (width . 88)
-    (height . 27)
-    (transient . t)
-    ,@(when IS-MAC `((window-system . ns)
-                     (menu-bar-lines . 1)))
-    ,@(when IS-LINUX
-        `((window-system . ,(if (boundp 'pgtk-initialized) 'pgtk 'x))
-          (display . ,(or (getenv "WAYLAND_DISPLAY")
-                          (getenv "DISPLAY")
-                          ":0")))))
-  "emacs client 默认 frame 参数")
+(defconst initframe-client-param 'my-client
+  "标识 emacsclient frame 的 frame 参数名。")
+
+(defun initframe--system-p (system)
+  "判断当前系统是否为 SYSTEM（`macos' 或 `linux'）。
+优先用 Doom 的 `featurep :system'，Doom 未加载时回退到 `system-type'。"
+  (if (featurep :system)
+      (featurep :system system)
+    (pcase system
+      ('macos (eq system-type 'darwin))
+      ('linux (eq system-type 'gnu/linux)))))
+
+(defun initframe-client-frame-parameters ()
+  "返回 emacsclient frame 的默认参数 alist。
+不设置 `name' 参数：显式 name 会置 `explicit-name' 为 t，从而永久压制
+`frame-title-format' 的动态标题。"
+  (append
+   '((width . 88)
+     (height . 27))
+   (cond ((initframe--system-p 'macos)
+          '((window-system . ns)
+            (menu-bar-lines . 1)))
+         ((initframe--system-p 'linux)
+          `((window-system . ,(if (featurep 'pgtk) 'pgtk 'x))
+            (display . ,(or (getenv "WAYLAND_DISPLAY")
+                            (getenv "DISPLAY")
+                            ":0")))))))
 
 (defun initframe-make-client-frame (&optional params)
-  "构建一个有 my-client 属性的 frame。`Params' frame 的额外属性。"
+  "构建一个带 `my-client' 参数的 frame。PARAMS 为额外的 frame 参数。"
   (make-frame (append `((,initframe-client-param . t)) params)))
 
-
-
-
-(defun initframe-frame-client-p-by-param (&optional frame)
-  "优先用 my-client 参数判断是否 client frame。"
-  (frame-parameter (or frame (selected-frame)) initframe-client-param))
-
-(defun initframe-frame-name-prefix (&optional frame)
-  "提取 frame name 前缀（'-' 前部分），用于回写。"
-  (let* ((f (or frame (selected-frame)))
-         (name (frame-parameter f 'name)))
-    (when (and (stringp name) (> (length name) 0))
-      (car (split-string name " - " t)))))
-
-(defun initframe-restore-frame-name (frame &optional backup-prefix)
-  "根据 my-title-style + 备份前缀恢复 frame name。"
-  (with-selected-frame frame
-    (let* ((prefix (or backup-prefix
-                       (when (initframe-frame-client-p-by-param frame) "EmacsClient")
-                       "DoomEmacs"))
-           (new-title (initframe-title-style prefix)))
-      (set-frame-parameter frame 'name new-title))))
-
 (defun initframe-client-frame-is-live-p ()
-  "判断是否存在 client frame 存活。优先 my-client，其次 name 前缀。"
-  (if (and initframe-client-frame (frame-live-p initframe-client-frame))
+  "返回存活的 client frame；不存在时扫描 `frame-list' 并缓存结果。
+优先用 `my-client' 参数判断，其次用标题前缀兜底。"
+  (if (frame-live-p initframe-client-frame)
       initframe-client-frame
     (setq initframe-client-frame
-          (cl-find-if
+          (seq-find
            (lambda (f)
-             (or (initframe-frame-client-p-by-param f)
+             (or (frame-parameter f initframe-client-param)
                  (let ((n (frame-parameter f 'name)))
                    (and (stringp n)
                         (string-prefix-p initframe-client-frame-prefix-name n)))))
-           (frame-list)))
-    initframe-client-frame))
+           (frame-list)))))
 
 ;;;###autoload
-(defun initframe-open-client-frame (&optional $file)
-  "打开或聚焦到 client-frame。如果存在路径，则打开该文件。"
+(defun initframe-open-client-frame (&optional file)
+  "打开或聚焦到 client frame；FILE 非空时在该 frame 中打开该文件。"
   (let ((frame (or (initframe-client-frame-is-live-p)
-                   (initframe-make-client-frame initframe-client-frame-parameters))))
-    (if frame
-        (progn
-          (select-frame-set-input-focus frame)
-          ;; 备份当前 name 前缀
-          ;; (let ((prefix-backup (initframe-frame-name-prefix frame)))
-          ;;   ;; 你的原逻辑：先清空（如果你确实需要）
-          ;;   (with-selected-frame frame
-          ;;     (set-frame-parameter frame 'name nil))
-          ;;      ;; 根据 my-title-style + 备份前缀恢复
-          ;;   (initframe-restore-frame-name frame prefix-backup))
-          (when (and $file (file-exist-p $file))
-            (with-selected-frame frame (find-file $file)))
-          t)
-      nil)))
+                   (initframe-make-client-frame
+                    (initframe-client-frame-parameters)))))
+    (when frame
+      (select-frame-set-input-focus frame)
+      (when (and file (file-exists-p file))
+        (with-selected-frame frame (find-file file)))
+      t)))
 
 (provide 'initframe)
+
+;;; initframe.el ends here
