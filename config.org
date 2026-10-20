@@ -1908,24 +1908,31 @@ Macos 上借助系统自带的进行主题切换
 #+end_src
 
 ** modeline
-目前我的使用方法为：GUI 下使用  [[https://github.com/manateelazycat/awesome-tray][awesome-tray]]， TUI 下使用 [[https://github.com/seagle0128/doom-modeline][doom-modeline]]，
-期待 [[https://github.com/eki3z/mini-echo.el/][mini-echo]] 完善后，统一使用 mini-echo。或者借鉴 mini-echo 完善 awesome-tray。
+目前的使用方式：GUI 下默认使用 [[https://github.com/eki3z/mini-echo.el/][mini-echo]]，TUI 下使用 [[https://github.com/seagle0128/doom-modeline][doom-modeline]]。
+GUI 下关闭 ~mini-echo-mode~ 自动唤醒 doom-modeline，重新开启则自动关闭之；
+TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃用。
 *** mini-echo
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! mini-echo)
 #+end_src
 #+begin_src emacs-lisp
+;; Emacs 31+ 不再预加载 eieio。mini-echo 上游的 `mini-echo-define-segment' 宏
+;; 把 with-slots + setf 展开成 `eieio-oset' 调用，而 mini-echo-segments 的编译
+;; 产物在加载期就会执行这些调用（mini-echo.el 一加载就 require 'mini-echo-segments），
+;; 上游只写了 (eval-when-compile (require 'eieio))，于是报 `void-function eieio-oset'。
+;; 故必须在 mini-echo 被加载之前于顶层 require eieio：
+;;   1. 运行时——无论 GUI 还是 TUI、无论是 theme hook 还是其它路径触发加载；
+;;   2. 编译期——batch 下 byte-compile config.el 时也要展开该宏（此时
+;;      display-graphic-p 为 nil，放进条件分支或 transient hook 里都救不了）。
+(require 'eieio)
+
 (use-package mini-echo
  :defer t
   :commands (mini-echo-mode)
  :init
  (add-transient-hook! #'doom-init-theme-h
    (when (display-graphic-p)
-;; Emacs 31+ 不再预加载 eieio，而 mini-echo-segments 的编译产物会调用
-;; eieio-oset（with-slots 里 setf slot-value 的展开产物），若不提前加载
-;; 会在启用 mini-echo-mode 时报 `void-function eieio-oset'。
-    (require 'eieio)
-    (mini-echo-mode +1)))
+     (mini-echo-mode +1)))
  :config
  (setq
   mode-line-position-column-line-format '("%l:%c,%p")
@@ -1969,6 +1976,30 @@ Macos 上借助系统自带的进行主题切换
         '(:both ("evil" "major-mode" "treesit-explorer")))
        ('xwidget-webkit-mode '(:both ("evil" "major-mode" "xwidget")))
        (_ nil)))
+ ;; 重定义内置 major-mode 段：mode-name 前加 nerd-icons 图标。
+ ;; 上游实现（mini-echo-segments.el 的 "major-mode" 段）只输出纯文本 mode-name；
+ ;; mini-echo-define-segment 宏用 alist-get setf 写段表，同名重定义直接覆盖，
+ ;; 故 persistent-rule / temporary-rule 里所有 "major-mode" 引用无需改动。
+ ;; 图标与文本分开上色：不能把整串交给 mini-echo-segment--print，
+ ;; 它会用 propertize 把 face 覆盖到整串，图标自带的彩色 face 会丢。
+ (mini-echo-define-segment "major-mode"
+   "Return major mode info of current buffer with nerd icon."
+   :fetch
+   (when (bound-and-true-p mode-name)
+     (let* ((name (substring-no-properties
+                   (pcase major-mode
+                       ('dired-mode "Dired")
+                       (_ (mini-echo-segment--extract mode-name)))))
+            (icon (ignore-errors
+                    (and (fboundp 'nerd-icons-icon-for-mode)
+                         (nerd-icons-icon-for-mode major-mode
+                                                   :height 0.9 :v-adjust -0.1)))))
+       (if (and (stringp icon) (not (string-empty-p icon)))
+           (concat (string-trim icon)
+                   (propertize (concat " " name)
+                               'face 'mini-echo-major-mode))
+         ;; nerd-icons 未加载/无图标时退回纯文本，行为与上游一致
+         (mini-echo-segment--print name 'mini-echo-major-mode)))))
  ;;; Pi agent 活动状态 segment（放在 use-package mini-echo 的 :config 里，
 ;;; 或整体包一层 (with-eval-after-load 'mini-echo ...)）
 
@@ -2030,20 +2061,44 @@ after-string 为空的 overlay）。"
       (setq mini-echo--selected-rule nil)))
   (mini-echo-update-overlays)))
 #+end_src
+#+begin_src emacs-lisp
+;; GUI 下 mini-echo 与 doom-modeline 互斥联动（TUI 不受影响）：
+;;   - mini-echo 开 → doom-modeline 关（含拦截 doom-after-init 在启动期的拉起）
+;;   - mini-echo 关 → doom-modeline 开
+;;   - TUI 下 doom-modeline 独立启停，不联动 mini-echo
+;; 1) mini-echo 启停时同步 doom-modeline-mode（仅 GUI）
+(defun my-mini-echo-sync-doom-modeline-h ()
+  "mini-echo-mode 启停时同步 doom-modeline-mode（仅 GUI）。"
+  (when (display-graphic-p)
+    (if mini-echo-mode
+        (when (bound-and-true-p doom-modeline-mode) ; 未加载/未启用则无需动作
+          (doom-modeline-mode -1))
+      (doom-modeline-mode +1))))                    ; GUI 关闭 mini-echo 时唤醒
+(add-hook 'mini-echo-mode-hook #'my-mini-echo-sync-doom-modeline-h)
+
+;; 2) mini-echo 活跃时拦截一切"启用 doom-modeline-mode"的调用。
+;;    doom-after-init 晚于 mini-echo 启用，启动期的拉起必须在此挡住；
+;;    显式关闭（负参/无参且已开）照常放行。
+(defadvice! my/doom-modeline-mode-respect-mini-echo-a (fn &optional arg)
+  :around #'doom-modeline-mode
+  (if (and (display-graphic-p)
+           (bound-and-true-p mini-echo-mode)
+           (if (numberp arg) (>= arg 1) (not doom-modeline-mode)))
+      nil
+    (apply fn arg)))
+
+;; 3) mini-echo 活跃时禁止 doom-modeline 各处 set-modeline 覆盖隐藏状态
+;;    （magit-status 的 'magit modeline、dashboard 的 auto-set、helm 等都走这里）
+(defadvice! my/doom-modeline-set-modeline-respect-mini-echo-a (fn key &optional default)
+  :around #'doom-modeline-set-modeline
+  (unless (bound-and-true-p mini-echo-mode)
+    (funcall fn key default)))
+#+end_src
 *** doom-line
 #+begin_src emacs-lisp
+;; awesome-tray 时代的 focus-change advice 已随 awesome-tray 弃用而移除，
+;; doom-modeline-mode 自身的启停路径会正确增删 doom-modeline-focus-change。
 (after! doom-modeline
-  (remove-function after-focus-change-function #'doom-modeline-focus-change)
-  ;; NOTE: 修复使用 awesome-tray 时，由于 (require 'doom-modeline-core) 而引起的 BUG
-  (defadvice! +my-doom-modeline-mode-a (fn &rest arg)
-    :around #'doom-modeline-mode
-    (if doom-modeline-mode
-        (progn
-          (remove-function after-focus-change-function #'doom-modeline-focus-change)
-          (apply fn arg))
-      (unless (bound-and-true-p awesome-tray-mode)
-        (add-function :around after-focus-change-function #'doom-modeline-focus-change)
-        (apply fn arg))))
   (custom-set-variables '(doom-modeline-buffer-file-name-style 'relative-to-project)
                         '(doom-modeline-major-mode-icon t)
                         '(doom-modeline-modal-icon t)))
