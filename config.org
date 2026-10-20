@@ -4161,13 +4161,24 @@ macos 中自动化的一门脚本语言
 (package! ssh-config-mode)
 #+end_src
 ** markdown
-更友好的 ~markdown~ indent
+*** markdown-ts-appear
+[[https://github.com/Thysrael/markdown-ts-appear][markdown-ts-appear]] 让 =markdown-ts-mode= 默认按渲染后的样子显示，只有当光标进入某个元素时，才展开该元素对应的 Markdown 源码（思路同 ~org-appear~），可以少看一堆 =**=、=[]()=、代码围栏之类的东西。
+- 依赖：Emacs 31+（内置 ~markdown-ts-mode~，已由 ~(markdown +tree-sitter)~ 开启）与 =markdown=、=markdown-inline= 语法
+- 数学公式与图表预览（LaTeX / mermaid）默认关闭，这里也保持默认；需要时再另行安装 ~latex-to-svg-for-markdown~ 或 ~mmdc~
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! markdown-indent-mode)
+(package! markdown-ts-appear)
 #+end_src
 #+begin_src emacs-lisp
-(use-package! markdown-indent-mode
-  :hook (markdown-mode . markdown-indent-mode))
+(use-package! markdown-ts-appear
+  :when (modulep! :lang markdown +tree-sitter)
+  :hook ((markdown-mode . markdown-ts-appear-mode)
+         (markdown-ts-mode . markdown-ts-appear-mode))
+  :custom (markdown-ts-appear-table-reveal 'table)
+  :config
+  ;; 表格折行显示，避免宽表格横向滚动
+  (setopt markdown-ts-appear-table-style 'wrapped)
+  ;; 代码围栏连成整块并带语言标签
+  (setopt markdown-ts-appear-code-fence-style 'connected))
 #+end_src
 ** other
 一些使用 doom 自带配置的，某些修改
