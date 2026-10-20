@@ -10,14 +10,6 @@
 #+startup: fold
 
 这份配置是个人的 [[https://github.com/doomemacs/doomemacs/blob/develop/docs/getting_started.org][doomemacs]] 私有配置
-* Emacs
-
-Emacs or EMACS(Editor MACroS) is a family of text editors that are characterized by
-their extensibility. The manual for the most widely used variant, GNU Emacs, describes
-it as "the extensible, customizable, self-documenting, real-time display editor".
-Develoment of the first Emacs began in the mid-1970s, and work on its direct
-descendant, GNU Emacs, continues actively as of 2020.
-
 * doom 配置
 :properties:
 :header-args:emacs-lisp: :tangle no
@@ -45,7 +37,9 @@ descendant, GNU Emacs, continues actively as of 2020.
 ;;      directory (for easy access to its source code).
 (defadvice! my-remove-environment-value-a (&rest _)
   :before #'doom-load-envvars-file
-  (delete "EMACSLOADPATH=" process-environment))
+  (setq process-environment
+        (seq-remove (lambda (var) (string-prefix-p "EMACSLOADPATH=" var))
+                    process-environment)))
 ;; Determine if there is an available lang-ts-mode
 (defun my-use-ts-mode-p (lang)
   (let ((mode (intern (format "%s-ts-mode" (symbol-name lang)))))
@@ -320,6 +314,11 @@ yaml              ; JSON, but readable
 :end:
 doom 通过 =packages.el= 来安装包，非常简单，只需要 ~package!~ 就可以安装。
 需要注意，不应该将该文件编译为字节码。
+
+关于 ~:built-in 'prefer~：它告诉 doom 只有当包已经存在于 Emacs
+**初始** `load-path`（即 `(get 'load-path 'initial-value)`）时才使用内置版本，
+否则照常从 recipe 安装。本项目在 Nix 环境下使用它（大量包由 Nix 提供），
+已对照 doom-packages.el 的实现（通过 `locate-library` 判断）验证语义一致。
 #+begin_src emacs-lisp :tangle "packages.el" :comments no
 ;; -*- no-byte-compile: t; -*-
 ;;; $DOOMDIR/packages.el
@@ -371,30 +370,34 @@ doom 通过 =packages.el= 来安装包，非常简单，只需要 ~package!~ 就
 - ~add-load-path!~ 将指定目录添加到 ~load-path~ 中，可以让 Emacs 在使用
   ~require~ 和 ~use-package~ 时在 ~load-path~ 中进行查找
 - ~map!~ 用于绑定新的快捷键
-* lib 包配置
-** auto space
+* 私有库
+个人私有库与配套维护机制：`lib/` 下的自写库、`autoload/` 下的自动加载函数，
+以及 `cli.el` 的 CLI 扩展。
+
+** lib 包配置
+*** auto space
 在进行中英文输入时，自动在中英文间添加空格，来源: [[https://remacs.fun/posts/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%97%B6%E4%BB%A3%E6%88%91%E4%BB%AC%E6%80%8E%E4%B9%88%E7%8E%A9emacs1.-%E4%B8%AD%E8%8B%B1%E6%96%87%E8%BE%93%E5%85%A5%E6%97%B6%E7%9A%84%E7%A9%BA%E6%A0%BC/][大模型时代我们怎么玩 Emacs：1. 中英文输入时的空格 | remacs 的世界]].  基本用法: 加载 lib/auto-space 包
-** tsort-tab
+*** tsort-tab
 一个基于 tab-bar 的 sort-tab, 使用方法, 类似实现[fn:1]有
 #+begin_src emacs-lisp :tangle "no"
 (require 'tsort-tab)
 (tsort-tab-mode +1)
 #+end_src
-** initframe
+*** initframe
 处理 初始化过程中 emacs 大小库，并添加一个函数用来正确创建 frame 来自 ~emacsclient~
 基本用法，加载对应包
 #+begin_src bash :tangle "no"
 emacsclient -e "(initframe-open-client-frame)"
 #+end_src
-** initfont
+*** initfont
 - NOTE: 用来暂时处理 中英文字体问题的尝试。路径 ~lib/initfont~
-** init-script
+*** init-script
 将编程语言的草稿归档到对应的文件中，目前支持 python，zig，等。
-* autoload 库
+** autoload 库
 最终归宿为 lib 中的一个库。一些有用但不确定是否归档的函数合集。
-** initfont
+*** initfont
 用来处理初始化字体的问题, 当默认字体不存在时，加载该库。 ~autoload/initfont~
-** 根据输入法的状态配置 cursor[fn:2]
+*** 根据输入法的状态配置 cursor[fn:2]
 #+begin_src emacs-lisp :tangle "autoload/init-cursor.el"
 ;;; autoload/init-cursor.el -*- lexical-binding: t; -*-
 
@@ -435,7 +438,7 @@ ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默�
   (unless my-theme-computed-ime-cursor (my-refresh-cursor-color-cache))
   (let ((final-color (if active my-theme-computed-ime-cursor my-theme-original-cursor)))
     (if (and  (bound-and-true-p evil-local-mode)
-              (and (boundp evil-state) (not (eq evil-state 'emacs))))
+              (and (boundp 'evil-state) (not (eq evil-state 'emacs))))
           (progn
             (setq evil-normal-state-cursor (list 'box final-color)
                   evil-visual-state-cursor (list 'hollow final-color)
@@ -468,7 +471,7 @@ ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默�
   (add-hook 'evil-state-transition-hook
             (lambda () (my-apply-cursor-style current-input-method))))
 #+end_src
-** 未分类
+*** 未分类
 :PROPERTIES:
 :header-args:emacs-lisp: :tangle no :noweb-ref init-common
 :END:
@@ -517,14 +520,14 @@ Returns the eat buffer. copy form doomemacs:vterm"
 ;;;###autoload
 (defun my-path-expand (path &optional dir)
   "Expand PATH relative to DIR, File name handlers are ignored."
-  (let (file-name-hander-alist)
+  (let (file-name-handler-alist)
     (expand-file-name path dir)))
 
 ;;;###autoload
 (defun my-path-join (&rest args)
   "Join ARGS to a single path.
 
-Be aware if one of the arguments is an absolute path, `my-f-join'
+Be aware if one of the arguments is an absolute path, `my-path-join'
 will discard all the preceeding arguments and make this absolute
 path the new root of the generated path."
   (let ((relative (my-path-relative-p (car args)))
@@ -551,7 +554,7 @@ path the new root of the generated path."
 #+begin_src emacs-lisp
 ;;;###autoload
 (defun insert-datetime ()
-  "Insert date at poin."
+  "Insert date at point."
   (interactive)
   (let ((my-n-format "%Y-%m-%d %H:%M:%S"))
     (insert (my-n))))
@@ -696,13 +699,11 @@ path the new root of the generated path."
   "Rename files in DIR grouped by extension and indexed."
 
   (interactive
-   (list
-    (read-directory-name "Directory: ")
-
-    (let* ((files (directory-files default-directory nil "^[^.].*"))
-           (exts  (delete-dups (delq nil (mapcar #'file-name-extension files))))
-           (in    (completing-read "Extension (empty=all): " exts nil nil)))
-      (unless (string-empty-p in) in))))
+   (let* ((dir  (read-directory-name "Directory: "))
+          (files (directory-files dir nil "^[^.].*"))
+          (exts  (delete-dups (delq nil (mapcar #'file-name-extension files))))
+          (in    (completing-read "Extension (empty=all): " exts nil nil)))
+     (list dir (unless (string-empty-p in) in))))
 
   (let* ((files
           (cl-remove-if
@@ -787,7 +788,7 @@ path the new root of the generated path."
              (setq i (1+ i))))))
      groups)))
 #+end_src
-* cli.el 使用
+** cli.el
 :PROPERTIES:
 :header-args:emacs-lisp: :tangle cli.el :comments no
 :END:
@@ -795,7 +796,7 @@ cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创
 #+begin_src emacs-lisp
 ;;; cli.el -*- lexical-binding: t; -*-
 #+end_src
-** 允许 CLI 运行 org-babel 程序
+*** 允许 CLI 运行 org-babel 程序
 在 Org 中有时会写一点代码，[[https://orgmode.org/worg/org-contrib/babel][Org-Babel]] 就是各个语言在 Org-mode 中的巴别塔。大家都
 可以通过它来直接运行。
 
@@ -813,7 +814,7 @@ cli.el 是 Doom Emacs 的 CLI（命令行界面）扩展接口，它允许你创
                         (quiet! (apply orig-fn args))))
 #+end_src
 
-** 生成 doom-user-dir 下 lib 的 autoload
+*** 生成 doom-user-dir 下 lib 的 autoload
 利用 doom-profile-generators 的特性为 当前路径下的 lib 目录下危文件中含有 ~;;;###autoload~ 生成 autoload 内容，实现懒加载
 #+begin_src emacs-lisp
 (defun doom-profile--user-loaddefs-libs (_profile)
@@ -852,6 +853,10 @@ The file contains all autoloads from:
 ** 使用 elog 记录所有 log 日志
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! elog :recipe (:host github :repo "Kinneyzhang/elog" :depth 1))
+#+end_src
+#+begin_src emacs-lisp
+(defvar my-logger nil
+  "全局 elog logger 实例，由下方 `use-package! elog' 初始化。")
 #+end_src
 #+begin_src emacs-lisp
 (use-package! elog
@@ -968,14 +973,16 @@ The file contains all autoloads from:
 #+begin_src emacs-lisp :tangle "autoload/init-common.el"
 ;;;###autoload
 (defun rate-item (num)
-  "Rate an item with RATING stars.
-displaying filled stars and one hollow star if applicable.
-The rating should be a `NUM' from 1 to 5."
+  "Rate an item with NUM stars out of 5.
+Insert NUM filled stars followed by the remaining hollow stars.
+NUM is clamped into the 1-5 range."
   (interactive "nEnter your rating (1-5): ")
-  (let ((filled-stars (min (max num 1) 5))
-        (hollow-star (- 5 num)))
-    (dotimes (_ filled-stars) (insert "★"))
-    (dotimes (_ hollow-star) (insert "☆"))))
+  (let* ((rating (min (max num 1) 5))
+         (hollow-stars (- 5 rating)))
+    (unless (= rating num)
+      (message "Rating %d is out of range, clamped to %d" num rating))
+    (dotimes (_ rating) (insert "★"))
+    (dotimes (_ hollow-stars) (insert "☆"))))
 #+end_src
 *** 一些有用的交互函数
 - 重新 revert 当期 buffer
@@ -1043,7 +1050,7 @@ The rating should be a `NUM' from 1 to 5."
 (defun smart-align ()
   (interactive)
   (with-demoted-errors
-      "Something wrong when align."
+      "Something wrong when align: %S"
     (let ((align-start
            (save-excursion
              (backward-up-list)
@@ -1127,8 +1134,10 @@ lsp-bridge-find-def 和 dumb-jump 的封装
                 font-list)))))
 #+end_src
 
-*** 结合 org-roam 的动态 agenda file
-#+begin_src emacs-lisp :tangle "autoload/vulpea-agenda.el"
+*** 已归档：结合 org-roam 的动态 agenda file
+[2026-10-20] 归档原因：`vulpea` 未在 `packages.el` 中声明，也没有可用的 autoload
+cookies，本块一旦被加载就会直接 `error`。代码保留作参考，已停止 tangle。
+#+begin_src emacs-lisp :tangle no
 ;;* dynamic agenda https://github.com/brianmcgillion/doomd/blob/master/config.org
 ;; https://emacs-china.org/t/org-roam/15659/16
 ;; https://d12frosted.io/posts/2021-01-16-task-management-with-roam-vol5.html
@@ -1190,11 +1199,6 @@ tasks."
           (seq-filter
            (my/org-roam-filter-by-tag tag-name)
            (org-roam-node-list))))
-
-;;;###autoload
-(defun dynamic-agenda-files-advice (orig-val)
-  (let ((roam-agenda-files (delete-dups (my/org-roam-list-notes-by-tag "roam-agenda"))))
-    (cl-union orig-val roam-agenda-files :test #'equal)))
 #+end_src
 ** 设置一些常用的默认值
 #+begin_src emacs-lisp
@@ -1210,12 +1214,11 @@ tasks."
        ; scroll-preserve-screen-position 'always
                                     ; 不要让 `点' (光标) 跳来跳去
        scroll-margin 3              ; 适当保持一点点边距
-       gc-cons-threshold 1073741824
        read-process-output-max 1048576)
 
 ;; (remove-hook 'text-mode-hook #'visual-line-mode) ;; 视觉上换行
 ;; (add-hook 'text-mode-hook #'auto-fill-mode)  ;; 自动换行，按照 fill-column 设置
-(add-hook 'text-mode-hook #'toggle-word-wrap) ;; 自动视觉换行
+(setq-hook! 'text-mode-hook word-wrap t) ; 自动视觉换行（显式开启，避免 `toggle' 语义）
 
 (add-hook! 'doom-first-buffer-hook (global-subword-mode 1))             ; 识别驼峰，而不是傻瓜前进
 (global-unset-key (kbd "C-z"))      ; 关闭 "C-z" 最小化
@@ -1229,14 +1232,10 @@ tasks."
   (set-default-coding-systems 'utf-8-unix)
   (prefer-coding-system 'utf-8-unix)) ; 将 Windows 上的编码改为 UTF-8 Unix 换行
 
-(custom-set-variables '(delete-selection-mode t) ; delete when you select region and modify
-                      '(delete-by-moving-to-trash t) ; delete && move to trash
-                      '(inhibit-compacting-font-caches t) ;; don't compact font caches during GC. 在 windows 上可能需要开启它
-                      '(gc-cons-percentage 1))
+(custom-set-variables '(delete-by-moving-to-trash t) ; delete && move to trash
+                      '(inhibit-compacting-font-caches t)) ;; don't compact font caches during GC. 在 windows 上可能需要开启它
 
-(add-hook 'prog-mode-hook (lambda () (setq show-trailing-whitespace t))) ; 高亮结尾的空白符
-
-(setq word-wrap-by-category t)  ; Chinese Wrap
+(setq-hook! 'prog-mode-hook show-trailing-whitespace t) ; 高亮结尾的空白符
 (setq confirm-kill-emacs nil)   ; kill emacs, not prompt
 (setq confirm-kill-processes nil) ; 退出后自动杀掉进程
 #+end_src
@@ -1283,19 +1282,24 @@ tasks."
 #+begin_src emacs-lisp
 (setq recentf-max-saved-items 200
       recentf-exclude
-      '("\\.?cache" ".cask" "url" "COMMIT_EDITMSG\\'" "bookmars"
-        "\\.\\(?.gz\\|gif\\|svg\\|png\\|jpe?g\\|bmp\\|xpm\\)$"
+      '("\\.?cache" ".cask" "url" "COMMIT_EDITMSG\\'" "bookmarks"
+        "\\.\\(?:gz\\|gif\\|svg\\|png\\|jpe?g\\|bmp\\|xpm\\)$"
         "\\.?ido\\.last$" "\\.revive$" "/G?TAGS$" "/.elfeed/"
         "^/tmp/" "^/var/folders/.+$" "^/nix/"
         (lambda (file)
           (or (file-directory-p file)
-              (file-in-directory-p file (bound-and-true-p package-user-dir))
-              (file-in-directory-p file (concat straight-base-dir "straight"))
-              (file-in-directory-p file (bound-and-true-p persp-save-dir))))))
+              (and (bound-and-true-p package-user-dir)
+                   (file-in-directory-p file package-user-dir))
+              (and (bound-and-true-p straight-base-dir)
+                   (file-in-directory-p file (concat straight-base-dir "straight")))
+              (and (bound-and-true-p persp-save-dir)
+                   (file-in-directory-p file persp-save-dir))))))
 
 (after! recentf
   (push (expand-file-name recentf-save-file) recentf-exclude)
-  (push (expand-file-name (doom-session-file)) recentf-exclude))
+  ;; `doom-session-file' 在没有任何会话后端（persp-mode/desktop）时会报错
+  (when-let ((session-file (ignore-errors (doom-session-file))))
+    (push (expand-file-name session-file) recentf-exclude)))
 #+end_src
 - 自动保存文件
 使用 ~auto-save-visited-mode~ ,相关讨论[[https://emacs-china.org/t/macos-save-silently-t/24086][关于在 macOS 上设置了 save-silently 为 t ，自动保存时仍然会显示消息的问题]]
@@ -1306,7 +1310,7 @@ tasks."
         save-silently t
         auto-save-visited-predicate
         (lambda () (and (not (buffer-live-p (get-buffer " *vundo tree*")))
-                   (not (string-suffix-p "gpg" (file-name-extension (buffer-name)) t))
+                   (not (string-suffix-p "gpg" (or (file-name-extension (buffer-name)) "") t))
                    (not (eq (buffer-base-buffer (get-buffer (concat "CAPTURE-" (buffer-name))))
                             (current-buffer)))
                    (or (not (boundp 'corfu--total)) (zerop corfu--total))
@@ -1329,11 +1333,20 @@ tasks."
 #+end_src
 - 特定目录下的文件默认只读
 #+begin_src emacs-lisp
+(defvar my-readonly-path-prefixes
+  (delq nil (list (file-name-as-directory (my-path-join "~" ".emacs.d"))
+                  (file-name-as-directory (my-path-join "~" ".config" "emacs"))
+                  ;; `my-path-join' 对 nil 会 signal，必须先判定 XDG_CONFIG_HOME
+                  (when-let ((xdg (getenv "XDG_CONFIG_HOME")))
+                    (file-name-as-directory (my-path-join xdg "emacs")))))
+  "需要默认只读的目录前缀列表（末尾带分隔符）。")
+
 (defun my-set-readonly-for-specific-path ()
-  (let ((bfn (buffer-file-name)))
-    (when (or (string-match-p (my-path-join "~" ".emacs.d") bfn)
-            (string-match-p (my-path-join "~" ".config" "emacs") bfn)
-            (string-match-p (my-path-join (getenv "XDG_CONFIG_HOME") "emacs") bfn))
+  "Make files under `my-readonly-path-prefixes' read-only."
+  (when-let ((bfn (buffer-file-name)))
+    (setq bfn (expand-file-name bfn))
+    (when (seq-some (lambda (prefix) (string-prefix-p prefix bfn))
+                    my-readonly-path-prefixes)
       (read-only-mode 1))))
 
 (add-hook 'find-file-hook #'my-set-readonly-for-specific-path)
@@ -1350,7 +1363,7 @@ tasks."
         ;; 不显示 Emacs 日记，使用 org-mode 写日记
         calendar-mark-diary-entries-flag nil
         ;; 使用数字显示时区
-        calendar-time-zone-style 'numberic
+        calendar-time-zone-style 'numeric
         ;; 日期显示方式为 year/month/day
         calendar-date-style 'iso
         ;; 中文天干地支
@@ -1364,7 +1377,104 @@ tasks."
         calendar-week-start-day 0))
 #+end_src
 
-** 杂项
+*** 中文日历增强
+使用[[https://github.com/xwl/cal-china-x][cal-china-x]]加强日历配置
+#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
+(package! cal-china-x)
+#+end_src
+时间解析增加中文拼音
+#+begin_src emacs-lisp
+(use-package! parse-time
+  :defer t
+  :config
+  (setq parse-time-months
+        (append '(("yiy" . 1) ("ery" . 2) ("sany" . 3)
+                  ("siy" . 4) ("wuy" . 5) ("liuy" . 6)
+                  ("qiy" . 7) ("bay" . 8) ("jiuy" . 9)
+                  ("shiy" . 10) ("shiyiy" . 11) ("shiery" . 12)
+                  ("yiyue" . 1) ("eryue" . 2) ("sanyue" . 3)
+                  ("siyue" . 4) ("wuyue" . 5) ("liuyue" . 6)
+                  ("qiyue" . 7) ("bayue" . 8) ("jiuyue" . 9)
+                  ("shiyue" . 10) ("shiyiyue" . 11) ("shieryue" . 12))
+                parse-time-months))
+
+  (setq parse-time-weekdays
+        (append '(("zri" . 0) ("zqi" . 0)
+                  ("zyi" . 1) ("zer" . 2) ("zsan" . 3)
+                  ("zsi" . 4) ("zwu" . 5) ("zliu" . 6)
+                  ("zr" . 0) ("zq" . 0)
+                  ("zy" . 1) ("ze" . 2) ("zs" . 3)
+                  ("zsi" . 4) ("zw" . 5) ("zl" . 6))
+                parse-time-weekdays)))
+#+end_src
+中文节日设置
+#+begin_src emacs-lisp
+(use-package! cal-china-x
+  :commands cal-china-x-setup
+  :hook (after-init . cal-china-x-setup)
+  :config
+  ;; 重要节日设置
+  (setq cal-china-x-important-holidays cal-china-x-chinese-holidays)
+  ;; 所有节日设置
+  (setq cal-china-x-general-holidays
+        '(;;公历节日
+          (holiday-fixed 1 1 "元旦")
+          (holiday-fixed 2 14 "情人节")
+          (holiday-fixed 3 8 "妇女节")
+          (holiday-fixed 3 14 "白色情人节")
+          (holiday-fixed 4 1 "愚人节")
+          (holiday-fixed 5 1 "劳动节")
+          (holiday-fixed 5 4 "青年节")
+          (holiday-float 5 0 2 "母亲节")
+          (holiday-fixed 6 1 "儿童节")
+          (holiday-float 6 0 3 "父亲节")
+          (holiday-fixed 9 10 "教师节")
+          (holiday-fixed 10 1 "国庆节")
+          (holiday-fixed 10 2 "国庆节")
+          (holiday-fixed 10 3 "国庆节")
+          (holiday-fixed 10 24 "程序员节")
+          (holiday-fixed 11 11 "双 11 购物节")
+          (holiday-fixed 12 25 "圣诞节")
+          ;; 农历节日
+          (holiday-lunar 12 30 "春节" 0)
+          (holiday-lunar 1 1 "春节" 0)
+          (holiday-lunar 1 2 "春节" 0)
+          (holiday-lunar 1 15 "元宵节" 0)
+          (holiday-solar-term "清明" "清明节")
+          (holiday-solar-term "小寒" "小寒")
+          (holiday-solar-term "大寒" "大寒")
+          (holiday-solar-term "立春" "立春")
+          (holiday-solar-term "雨水" "雨水")
+          (holiday-solar-term "惊蛰" "惊蛰")
+          (holiday-solar-term "春分" "春分")
+          (holiday-solar-term "谷雨" "谷雨")
+          (holiday-solar-term "立夏" "立夏")
+          (holiday-solar-term "小满" "小满")
+          (holiday-solar-term "芒种" "芒种")
+          (holiday-solar-term "夏至" "夏至")
+          (holiday-solar-term "小暑" "小暑")
+          (holiday-solar-term "大暑" "大暑")
+          (holiday-solar-term "立秋" "立秋")
+          (holiday-solar-term "处暑" "处暑")
+          (holiday-solar-term "白露" "白露")
+          (holiday-solar-term "秋分" "秋分")
+          (holiday-solar-term "寒露" "寒露")
+          (holiday-solar-term "霜降" "霜降")
+          (holiday-solar-term "立冬" "立冬")
+          (holiday-solar-term "小雪" "小雪")
+          (holiday-solar-term "大雪" "大雪")
+          (holiday-solar-term "冬至" "冬至")
+          (holiday-lunar 5 5 "端午节" 0)
+          (holiday-lunar 8 15 "中秋节" 0)
+          (holiday-lunar 7 7 "七夕情人节" 0)
+          (holiday-lunar 12 8 "腊八节" 0)
+          (holiday-lunar 9 9 "重阳节" 0)))
+  ;; 设置日历的节日，通用节日已经包含了所有节日
+  (setq calendar-holidays (append cal-china-x-general-holidays)))
+#+end_src
+
+
+*** 杂项
 #+begin_src emacs-lisp
 (after! projectile
   (defalias 'doom-project-ignored-p 'my-project-ignored-p))
@@ -1392,7 +1502,7 @@ tasks."
 (add-hook 'after-save-hook
           #'executable-make-buffer-file-executable-if-script-p)
 #+end_src
-*** autoload 对应快捷按键
+**** autoload 对应快捷按键
 #+begin_src emacs-lisp
 (map! "C-M-\\" :desc "indent" #'indent-region-or-buffer
       "C->"  #'remember-init ; 记录光标位置
@@ -1421,7 +1531,7 @@ tasks."
 ** 基本配置
 - 默认标题规则
 #+begin_src emacs-lisp
-(defun +my-title-set-fn (swith)
+(defun +my-title-set-fn (switch)
   "自定义 Emacs 标题开头的prefix. 推荐： EmacsClient or DoomEmacs"
   ;; 从剩余参数列表中弹出下一个值
   (let ((arg (downcase (pop command-line-args-left))))
@@ -1512,7 +1622,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
               (list :arrow_left (nerd-icons-mdicon "nf-md-arrow_left")
                     :arrow_right (nerd-icons-mdicon "nf-md-arrow_right")
                     :arrow_lr (nerd-icons-mdicon "nf-md-arrow_left_right")
-                    :elispsis (nerd-icons-mdicon "nf-md-dots_horizontal")
+                    :ellipsis (nerd-icons-mdicon "nf-md-dots_horizontal")
                     :properties (nerd-icons-codicon "nf-cod-symbol_property")
                     :end (nerd-icons-mdicon "nf-md-arrow_collapse_right")
                     :crypt (nerd-icons-mdicon "nf-md-key")
@@ -1649,8 +1759,9 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
                        ))
 
 (defun my--random-theme-f (themes &optional ctheme)
+  "Return a random theme from THEMES, avoiding CTHEME when possible."
   (let ((theme (nth (random (length themes)) themes)))
-    (if (not ctheme)
+    (if (or (not ctheme) (<= (length themes) 1))
         theme
       (while (equal ctheme theme)
         (setq theme (nth (random (length themes)) themes)))
@@ -1669,9 +1780,8 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 (defun my--pickup-random-color-theme (themes)
   "Pickup random color theme from THEMES."
   (let* ((ctheme (or (car custom-enabled-themes) doom-theme))
-         (available-themes (mapcar 'symbol-name themes))
-         (theme (my--random-theme-f available-themes ctheme)))
-    (my--load-theme (intern theme))
+         (theme (my--random-theme-f themes ctheme)))
+    (my--load-theme theme)
     (message "Color theme [%s] loaded." theme)))
 
 (defun my/random-theme ()
@@ -1760,7 +1870,7 @@ Macos 上借助系统自带的进行主题切换
   :hook ((auto-dark-light-mode . (lambda () (my--load-theme auto-dark-light-theme)))
         (auto-dark-dark-mode . (lambda () (my--load-theme auto-dark-dark-theme))))
   :init
-  (defadvice! my/doom-init-theme-a (fn &rest args) "Using circadoam config"
+  (defadvice! my/doom-init-theme-a (fn &rest args) "Using auto-dark config"
     :around #'doom-init-theme-h (require 'ef-themes)
     (if (display-graphic-p)
       (progn
@@ -1779,8 +1889,8 @@ Macos 上借助系统自带的进行主题切换
 (package! circadian)
 #+end_src
 
-#+begin_src emacs-lisp :tangle (if (eq system-type 'darwin) "no" "packages.el")
-(use-package! circadoam
+#+begin_src emacs-lisp :tangle (if (eq system-type 'darwin) "no" "yes")
+(use-package! circadian
   :commands (circadian-setup)
   :unless IS-MAC
   :init
@@ -1790,7 +1900,7 @@ Macos 上借助系统自带的进行主题切换
                            (:sunset  . ,(my--random-theme-f my-dark-themes))))
 
   (defadvice! my/doom-init-theme-a (&rest _)
-    "Using circadoam config"
+    "Using circadian config"
     :around #'doom-init-theme-h
     (require 'ef-themes)
     (circadian-setup)
@@ -1809,7 +1919,6 @@ Macos 上借助系统自带的进行主题切换
  :defer t
   :commands (mini-echo-mode)
  :init
- (require 'eieio)
  (add-transient-hook! #'doom-init-theme-h
    (when (display-graphic-p)
 ;; Emacs 31+ 不再预加载 eieio，而 mini-echo-segments 的编译产物会调用
@@ -1834,8 +1943,7 @@ Macos 上借助系统自带的进行主题切换
     :short ("evil" "buffer-name" "buffer-position" "flymake" "major-mode"))
   mini-echo-persistent-function #'my-mini-echo-persistent-detect)
  (defun my-mini-echo-persistent-detect ()
-   (with-current-buffer (current-buffer)
-     (pcase major-mode
+   (pcase major-mode
        ((guard (and (fboundp 'org-src-edit-buffer-p) (org-src-edit-buffer-p)))
         '(:both ("evil" "org-src" "buffer-position" "buffer-size" "flymake")))
        ((guard (bound-and-true-p atomic-chrome-edit-mode))
@@ -1860,7 +1968,7 @@ Macos 上借助系统自带的进行主题切换
        ('treesit--explorer-tree-mode
         '(:both ("evil" "major-mode" "treesit-explorer")))
        ('xwidget-webkit-mode '(:both ("evil" "major-mode" "xwidget")))
-       (_ nil))))
+       (_ nil)))
  ;;; Pi agent 活动状态 segment（放在 use-package mini-echo 的 :config 里，
 ;;; 或整体包一层 (with-eval-after-load 'mini-echo ...)）
 
@@ -1948,16 +2056,9 @@ after-string 为空的 overlay）。"
   (add-to-list 'tsort-tab-project-scope-commands '+workspace-switch)
   (add-to-list 'tsort-tab-project-scope-commands 'projectile-switch-project)
   (setopt tsort-tab-project-scope-on-switch t)
-  (map! :map tsort-tab-mode-map
-        :g "M-1" (λ! (tsort-tab-select-tab-by-index 1))
-        :g "M-2" (λ! (tsort-tab-select-tab-by-index 2))
-        :g "M-3" (λ! (tsort-tab-select-tab-by-index 3))
-        :g "M-4" (λ! (tsort-tab-select-tab-by-index 4))
-        :g "M-5" (λ! (tsort-tab-select-tab-by-index 5))
-        :g "M-6" (λ! (tsort-tab-select-tab-by-index 6))
-        :g "M-7" (λ! (tsort-tab-select-tab-by-index 7))
-        :g "M-8" (λ! (tsort-tab-select-tab-by-index 8))
-        :g "M-9" (λ! (tsort-tab-select-tab-by-index 9))))
+  (dolist (i (number-sequence 1 9))
+    (map! :map tsort-tab-mode-map
+          :g (format "M-%d" i) (lambda () (interactive) (tsort-tab-select-tab-by-index i)))))
 #+end_src
 - tab-bar 优化
 #+begin_src emacs-lisp
@@ -2031,8 +2132,8 @@ emacs 使用 C-x C-e 执行代码时，内联效果
     (defun turn-off-symbol-overlay (&rest _)
       "Turn off symbol highlighting."
       (interactive)
-      (symbol-overlay-mode -1))
-    (advice-add #'set-mark :after #'turn-off-symbol-overlay)
+      (when (bound-and-true-p symbol-overlay-mode)
+        (symbol-overlay-mode -1)))
 
     (defun turn-on-symbol-overlay (&rest _)
       "Turn on symbol highlighting."
@@ -2093,7 +2194,8 @@ emacs 使用 C-x C-e 执行代码时，内联效果
     "k" #'evil-previous-visual-line))
 #+end_src
 
-* edit
+* 编辑
+日常编辑增强：结构化编辑、中文分词、字数统计与 evil 相关配置。
 编辑技巧相关的配置细节
 ** 基本
 不运用第三方包，仅运用自己编写的库和 doom 基本包
@@ -2191,11 +2293,501 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 #+end_src
 
 ** evil
+emacs 中模拟 vim 按键风格的神器
 - 变量 my-evil-temp-status-is-edit-p, 用来临时缓存当前 buffer 是否为编辑模式
 #+begin_src emacs-lisp
 (defvar my-evil-temp-status-is-edit-p nil "Whether the temporary record is currently in edit mode")
 #+end_src
-* 搜索
+
+*** evil-escape
+Use JK as a shortcut button for <ESC>
+#+begin_src emacs-lisp
+(setq evil-escape-delay 0.2)
+#+end_src
+
+** 括号与结构化编辑
+*** Puni
+通用、可定制的语法删除
+#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
+(package! puni :recipe (:host github :repo "AmaiKinono/puni") :built-in 'prefer)
+#+end_src
+#+begin_src emacs-lisp
+(defadvice! +my-global-smartparens-mode-a ()
+  :override #'smartparens-global-mode nil)
+
+(use-package! elec-pair
+  :hook (after-init . electric-pair-mode)
+  ;; :init (setq electric-pair-inhibit-predicate 'electric-pair-conservative-inhibit)
+  :config
+  (defun my-normal-word-before-point-p (position n fn)
+    "A normal word exists before POSITION.
+N characters before current point is checked.
+FN checks these characters belong to normal word characters."
+    (save-excursion
+      (goto-char position)
+      ;; sample N characters before POSITION
+      (let* ((rlt t)
+             (i 0))
+        (while (and (< i n) rlt)
+          (let* ((c (char-before (- (point) i))))
+            (when (not (and c (funcall fn c)))
+              (setq rlt nil)))
+          (setq i (1+ i)))
+        rlt)))
+  (defun my-electric-pair-inhibit (char)
+    "Customize electric pair when input CHAR."
+    (let* (rlt
+           (quote-chars '(34 39))
+           (word-fn (lambda (c)
+                      (or (and (<= ?a c) (<= c ?z))
+                          (and (<= ?A c) (<= c ?Z))
+                          (and (<= ?0 c) (<= c ?9))))))
+      (cond
+       ((and (memq major-mode '(minibuffer-inactive-mode))
+             (not (string-match "^Eval:" (buffer-string))))
+        (setq rlt t))
+
+       ;; Don't insert extra single/double quotes at the end of word
+       ;; Also @see https://github.com/redguardtoo/emacs.d/issues/892#issuecomment-740259242
+       ((and (memq (char-before (point)) quote-chars)
+             (my-normal-word-before-point-p (1- (point)) 4 word-fn))
+        (setq rlt t))
+
+       (t
+        (setq rlt (electric-pair-default-inhibit char))))
+
+      rlt))
+  ;; {{ @see https://debbugs.gnu.org/cgi/bugreport.cgi?bug=55340
+  ;; `new-line-indent` disables `electric-indent-mode'
+  (defun my-electric-pair-open-newline-between-pairs-psif-hack (orig-func &rest args)
+    (ignore orig-func args)
+    (when (and (if (functionp electric-pair-open-newline-between-pairs)
+                   (funcall electric-pair-open-newline-between-pairs)
+                 electric-pair-open-newline-between-pairs)
+               (eq last-command-event ?\n)
+               (< (1+ (point-min)) (point) (point-max))
+               (eq (save-excursion
+                     (skip-chars-backward "\t\s")
+                     (char-before (1- (point))))
+                   (matching-paren (char-after))))
+      (save-excursion (newline-and-indent 1))))
+  (advice-add 'electric-pair-open-newline-between-pairs-psif
+              :around
+              #'my-electric-pair-open-newline-between-pairs-psif-hack)
+  ;; }}
+  (setq electric-pair-inhibit-predicate 'my-electric-pair-inhibit))
+
+(use-package! puni
+  :hook (prog-mode . puni-mode)
+  :init
+  (map! :nv "v" (general-predicate-dispatch 'puni-expand-region
+                  (or (evil-normal-state-p)
+                      (eq (evil-visual-type) 'line))
+                  'evil-visual-char)
+        :nv "C-v" (general-predicate-dispatch 'puni-contract-region
+                    (eq puni--region-history nil) 'evil-visual-block))
+  :config
+  (defun my/puni-backspace ()
+    "If the cursor is preceded by a blank character that is not a newline and is
+not the selection area, the `backward-delete-char-untabify' will be called,
+otherwise `puni-backward-delete-char' is used"
+    (interactive)
+    (if (and (not (use-region-p)) (looking-back "[ \f\t\v]"))
+        (let ((backward-delete-char-untabify-method 'hungry))
+          (call-interactively #'backward-delete-char-untabify))
+      (puni-backward-delete-char)))
+
+  (defun my/backward-block ()
+    (unless (bobp)
+      (let ((word-beg (save-excursion (when (forward-word -1) (point)))))
+        (puni--backward-same-syntax word-beg))))
+
+  (defun my/forward-block ()
+    "Go forward a block.
+Return the point if success.
+
+A block is a continuous region with the same syntax, which
+contains no more than 1 word.  See the implementation for
+details."
+    (unless (eobp)
+      ;; A word may actually end at a position where the syntax on both sides are
+      ;; "word", e.g., when subword-mode is enabled.
+      (let ((word-end (save-excursion (when (forward-word) (point)))))
+        (puni--forward-same-syntax word-end))))
+  (defun my/bob-error ()
+    "Signal an error if point is at the beginning of buffer."
+    (when (bobp) (signal 'beginning-of-buffer nil)))
+
+  (defun my/eob-error ()
+    "Signal an error if point is and the end of buffer."
+    (when (eobp) (signal 'end-of-buffer nil)))
+
+  (defun my/backward-word ()
+    "A finer version of `backward-word', see `my/forward-word'."
+    (interactive)
+    (my/bob-error)
+    (when (eq (puni--syntax-char-after (- (point) 2)) ?w)
+      (backward-char))
+    (my/backward-block))
+
+  (defun my/forward-word ()
+    "A finer version of `forward-word'.
+If there's *only one* non-word char between point and next word,
+move after it.  Then jump forward by a block.  A block is a
+continuous region with the same syntax, like a word, a bunch of
+whitespaces/punctuations, etc.
+
+This doesn't fly over most punctuations, while `forward-word'
+does."
+    (interactive)
+    (my/eob-error)
+    (when (eq (puni--syntax-char-after (1+ (point))) ?w)
+      (forward-char))
+    (my/forward-block))
+
+  (defun my/forward-delete-word ()
+    "Delete word forward while keeping expressions balanced."
+    (interactive)
+    (if (use-region-p)
+        (puni-delete-active-region)
+      (puni-soft-delete-by-move #'my/forward-word nil nil nil 'jump-and-reverse-delete)))
+
+  (defun my/backward-delete-word ()
+    "Delete word backward while keeping expressions balanced."
+    (if (use-region-p)
+        (puni-delete-active-region)
+      (puni-soft-delete-by-move #'my/backward-word nil nil nil 'jump-and-reverse-delete)))
+
+  (defun my/kill-line ()
+    "Kill a line forward while keeping expressions balanced.
+If nothing can be deleted, kill backward.  If still nothing can be
+deleted, kill the pairs around point."
+    (interactive)
+    (let ((bounds (puni-bounds-of-list-around-point)))
+      (if (eq (car bounds) (cdr bounds))
+          (when-let ((sexp-bounds (puni-bounds-of-sexp-around-point)))
+            (puni-delete-region (car sexp-bounds) (cdr sexp-bounds) 'kill))
+        (if (eq (point) (cdr bounds))
+            (puni-backward-kill-line)
+          (puni-kill-line)))))
+
+  (setcdr puni-mode-map nil)
+  (map! :map puni-mode-map
+    "<DEL>" #'my/puni-backspace
+    "C-d" #'puni-forward-delete-char
+    "M-d" #'my/forward-delete-word
+    "M-DEL" 'my/backward-delete-word
+    "C-k" 'my/kill-line
+    "C-u" 'puni-backward-kill-line
+    "C-DEL" 'puni-force-delete
+    "C-M-f" 'puni-forward-sexp
+    "C-M-b" 'puni-backward-sexp
+    "C-M-a" 'puni-beginning-of-sexp
+    "C-M-e" 'puni-end-of-sexp))
+#+end_src
+*** separedit
+#+begin_quote
+separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码块
+#+end_quote
+
+#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
+(package! separedit :recipe (:host github :repo "twlz0ne/separedit.el"))
+#+end_src
+更多用法参考:
+[[https://emacs-china.org/t/separedit-el-docstring/11196/7][separedit.el: 在单独
+的缓冲区编辑注释、docstring 或其中的代码块]]
+#+begin_src emacs-lisp
+(use-package! separedit
+  :init
+  (my/leader ";" '(separedit :wk "comment"))
+  :config
+  (set-popup-rule! "\\*edit-indirect " :side 'bottom :size .5 :select t :quit nil)
+  (custom-set-variables '(separedit-default-mode 'org-mode)))
+#+end_src
+
+** disable mouse
+不用鼠标操作 emacs inhibit-mouse
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! inhibit-mouse)
+#+end_src
+#+begin_src emacs-lisp
+(use-package! inhibit-mouse
+  :hook (doom-first-buffer-hook . inhibit-mouse-mode)
+  :custom
+  ;; Disable highlighting of clickable text such as URLs and hyperlinks when
+  ;; hovered by the mouse pointer.
+  (inhibit-mouse-adjust-mouse-highlight t)
+
+  ;; Disables the use of tooltips (show-help-function) during mouse events.
+  (inhibit-mouse-adjust-show-help-function t))
+#+end_src
+
+
+* 中文输入与编辑
+中文输入法（rimel）与拼音搜索增强，以及输入法状态相关的光标配色。
+
+** 输入法切换与光标配色
+基本 toggle-input-method
+#+begin_src emacs-lisp
+(map! "C-\\" #'+toggle-input-method)
+#+end_src
+- 根据输入法是否启用设置不同的光标配色
+#+begin_src emacs-lisp
+(add-hook! doom-load-theme #'my-refresh-cursor-color-cache)
+;; 2. 输入法状态切换钩子
+(add-hook 'input-method-activate-hook   (lambda () (my-apply-cursor-style t)))
+(add-hook 'input-method-deactivate-hook (lambda () (my-apply-cursor-style nil)))
+
+(after! evil
+  ;; 插入模式退出时根据输入法状态恢复颜色
+  (add-hook! evil-insert-state-exit (my-apply-cursor-style current-input-method))
+  ;; 插入模式进入时关闭输入法 (如果需要)
+  ;; (add-hook! evil-insert-state-entry (when current-input-method (deactivate-input-method)))
+  ;; 状态切换时(如切到 Emacs State) 重新校验颜色
+  ;; (add-hook! evil-state-transition (my-apply-cursor-style current-input-method))
+  )
+#+end_src
+** 拼音配置
+*** lib 包
+[[https://github.com/cute-jumper/pinyinlib.el][pinyinlib]] 基本上所有通过拼音首字母搜索字符的都是通过该包实现的
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! pinyinlib)
+#+end_src
+#+begin_src emacs-lisp
+(use-package! pinyinlib
+  :autoload (pinyinlib-build-regexp-char pinyinlib-build-regexp-string))
+
+(defcustom my-pinyin-search-prefix-char ?:
+     "The prefix character when using consult/ivy/orderless.etc to search Pinyin."
+     :group 'pinyin
+     :type 'character)
+#+end_src
+*** avy
+使用 [[https://github.com/cute-jumper/ace-pinyin][ace-pinyin]] 为 avy-mode 添加跳转中文字符配置
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! ace-pinyin)
+#+end_src
+#+begin_src emacs-lisp
+(use-package! ace-pinyin
+  :after avy
+  :init (setq ace-pinyin-use-avy t)
+  :config (ace-pinyin-global-mode 1))
+#+end_src
+*** evil-pinyin
+[[https://github.com/laishulu/evil-pinyin/tree/master][evil-pinyin]]：支持 ~f/F/t/T~ 行内定位汉字和英文，也支持 ~evil-snipe~ 中的 ~s/S~ 进行汉字和双字母定位, 同时可以使用 evil-search 进行拼音搜索
+[[https://github.com/cute-jumper/evil-find-char-pinyin][evil-find-char-pinyin]]: 仅支持 ~f/F/t/T~ 的汉字和英文，通过 ~(evil-find-char-pinyin-toggle-snipe-integration t)~ 来开启对 evil-snipe 的支持，不支持 ~/?~ 进行搜索。
+#+begin_src emacs-lisp :tangle "packages.el"
+(when (modulep! :editor evil +everywhere)
+  ;; evil-find-char-pinyin 如果仅希望在使用 Ff tT Ss 时可以进行拼音搜索，请使用它
+  ;; (package! evil-find-char-pinyin)
+  (package! evil-pinyin
+    :recipe (:build (:not autoloads))))
+#+end_src
+evil-find-char-pinyin 配置
+#+begin_src emacs-lisp :tangle "no"
+(use-package! evil-find-char-pinyin
+  :when (modulep! :editor evil +everywhere)
+  :after evil
+  :defer 2
+  :config
+  (evil-find-char-pinyin-mode +1)
+  (evil-find-char-pinyin-toggle-snipe-integration t))
+#+end_src
+evil-pinyin
+#+begin_src emacs-lisp
+(use-package! evil-pinyin
+  :when (modulep! :editor evil +everywhere)
+  :after evil
+  :config
+  (setq-default evil-pinyin-with-search-rule 'always)
+  (global-evil-pinyin-mode 1))
+#+end_src
+*** 搜索模块 pinyin 搜索
+让 ivy/vertico 支持 pinyin 首字母搜索
+参考:
+1. [[https://emacs-china.org/t/consult-advice-lambda/23130/5][consult 构建正则的函数不再在外部接收参数后，如何使用 advice 处理其在内部 lambda 接收的参数]]
+#+begin_src emacs-lisp
+(cond ((modulep! :completion vertico)
+       (defadvice! +my--consult-py-regexp-compiler-a (input type ignore-case)
+         "Compile the INPUT string to a list of regular expressions.
+
+The function should return a pair, the list of regular expressions and a
+highlight function. The highlight function should take a single
+argument, the string to highlight given the INPUT. TYPE is the desired
+type of regular expression, which can be `basic', `extended', `emacs' or
+`pcre'. If IGNORE-CASE is non-nil return a highlight function which
+matches case insensitively."
+         :override #'consult--default-regexp-compiler
+         (setq input
+               (consult--split-escaped
+                (if (char-equal my-pinyin-search-prefix-char (string-to-char input))
+                    ;; Detect the first entered character. If it matches
+                    ;; `my-consult-py-prefix', convert the subsequent
+                    ;; characters into Pinyin regexp.
+                    (pinyinlib-build-regexp-string (substring input 1))
+                  input)))
+         (cons
+          (mapcar (lambda (x) (consult--convert-regexp x type)) input)
+          (when-let (regexps
+                     (seq-filter #'consult--valid-regexp-p input))
+            (apply-partially #'consult--highlight-regexps regexps ignore-case))))
+       (after! orderless
+         (defun my-orderless-pinyin-regexp (component)
+           (orderless-regexp (pinyinlib-build-regexp-string component)))
+         (add-to-list 'orderless-affix-dispatch-alist (cons `,my-pinyin-search-prefix-char 'my-orderless-pinyin-regexp))
+         )
+       )
+      ((modulep! :completion ivy)
+       (after! ivy
+         (defun my-ivy-re-builder-pinyin (str)
+           (or (my-ivy-pinyin-to-utf8 str)
+             (ivy--regex-plus str)
+             (ivy-regex-ignore-order)))
+         (setq ivy-re-builders-alist '((t . my-ivy-re-builder-pinyin)))
+         (defun my-ivy-pinyin-regexp-string (str)
+           (progn (cond ((equal str ".*")
+                       ".*")
+                      (t (pinyinlib-build-regexp-string str t)))))
+         (defun my-ivy-pinyin-regexp-helper (str)
+           (cond ((equal str "")
+                ".*")
+               ((equal str "")
+                nil)
+               (t str)))
+
+         ;; this function can remove `pinyin' match
+         ;; (defun my-ivy-pinyin-to-utf8 (str) nil)
+         (defun my-ivy-pinyin-to-utf8 (str)
+           (cond ((equal o (length str))
+                nil)
+               ((char-equal my-pinyin-search-prefix (string-to-char str))
+                (mapconcat 'my-ivy-pinyin-regexp-string
+                           (remove nil (mapcar 'my-ivy-pinyin-regexp-helper
+                                               (split-string (substring str 1) "")))
+                           ""))
+               nil))
+         )))
+#+end_src
+
+** rimel
+一款基于 liberime 的包，比 emacs-rime 更轻量的中文输入法[fn:6], 更多讨论[[https://emacs-china.org/t/liberime-emacs-rime/31225][emacs-china rimel 发布]]
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! liberime :built-in 'prefer)
+;; (package! rimel :recipe (:host github :repo "jixiuf/rimel") :pin "9335691b23687d6dec602c82e32500c446dbb749")
+(package! rimel :built-in 'prefer)
+#+end_src
+#+begin_src emacs-lisp
+(use-package! rimel
+  :defer t
+  :init
+  (defadvice! my-toggle-input-method-a (&rest _)
+    "once load rimel"
+    :before #'toggle-input-method
+    (when (and (not (featurep 'rimel))
+               (string= "rimel" default-input-method))
+      (require 'rimel nil t))
+    (advice-remove 'toggle-input-method #'my-toggle-input-method-a))
+
+  (setopt default-input-method "rimel")
+  :hook (insert-translated-name-active . (lambda ()
+                                           (when (and (not (featurep 'rimel))
+                                                      (string= "rimel" default-input-method))
+                                               (require 'rimel nil t))))
+  :custom
+  (rimel-show-candidate 'posframe) ; 优先使用 posframe
+  (rimel-highlight-first t) ; 高亮第一个候选项
+  (rimel-posframe-style 'vertical) ; or horizontal
+  (rimel-posframe-min-width 15)
+  (rimel-disable-predicates
+      '(rimel-predicate-prog-in-code-p
+        rimel-predicate-after-alphabet-char-p
+        rimel-predicate-current-uppercase-letter-p
+        rimel-predicate-evil-mode-p))
+  :config
+  (push '(?\C-` . "C-<grave>") rimel-keymap))
+#+end_src
+
+
+* 文件管理
+文件浏览器（Dired）与站点内容维护。
+
+** Dired
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! dirvish :built-in 'prefer)
+#+end_src
+#+begin_src emacs-lisp
+(after! dired
+  (use-package! dired-async
+    :commands (dired-async-do-rename
+               dired-async-do-symlink
+               dired-async-do-copy
+               dired-async-do-hardlink))
+
+  (define-key! dired-mode-map
+    "RET" #'dired-find-alternate-file
+    "<backspace>" #'dired-up-directory
+    "C" #'dired-async-do-copy
+    "H" #'dired-async-do-hardlink
+    "R" #'dired-async-do-rename
+    "S" #'dired-async-do-symlink)
+  (when IS-MAC
+    (when-let (ls (executable-find "ls"))
+      (unless (string-prefix-p "/bin/ls" ls)
+        ;; HACK: "-v" some not like gnuls
+        (setq dired-listing-switches (string-join (list "-ahl" "--group-directories-first") " "))
+        (setq insert-directory-program ls)))))
+
+(after! dirvish
+  (setq dirvish-use-mode-line nil
+        ;; dirvish-use-header-line nil
+        dirvish-cache-dir (concat doom-cache-dir "dirvish/")
+        dirvish-hide-details nil)
+  (set-popup-rule! "^ ?\\*Dirvish.*" :ignore t)
+  (map! :map dirvish-mode-map
+        :n  "?"   #'dirvish-dispatch
+        :n  "q"   #'dirvish-quit
+        :ng "a"   #'dirvish-quick-access
+        :ng "f"   #'dirvish-file-info-menu
+        :ng "y"   #'dirvish-yank-menu
+        :ng "s"   #'dirvish-quicksort
+        :ng "TAB" #'dirvish-subtree-toggle
+        :ng "M-t" #'dirvish-layout-toggle
+        :ng "M-b" #'dirvish-history-go-backward
+        :ng "M-f" #'dirvish-history-go-forward
+        :ng "M-n" #'dirvish-narrow
+        :ng "M-m" #'dirvish-mark-menu
+        :ng "M-s" #'dirvish-setup-menu
+        :ng "M-e" #'dirvish-emerge-menu
+        :map dired-mode-map
+        "C-c C-r" #'dirvish-rsync)
+  ;; (setq dirvish-attributes '(file-size collapse nerd-icons)) ; git-msg
+  ;; (when (modulep! :ui vc-gutter)
+  ;;   (push 'vc-state dirvish-attributes))
+  ;; (when (featurep 'diredfl)
+  ;;   (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode))
+  )
+#+end_src
+
+** easy-hugo
+=hugo=​的 emacs 管理工具
+#+begin_src emacs-lisp :tangle (if (executable-find "hugo") "packages.el" "no") :noweb-ref none
+(package! easy-hugo)
+#+end_src
+#+begin_src emacs-lisp :tangle (if (executable-find "hugo") "yes" "no") :noweb-ref none
+(use-package! easy-hugo
+  :init (map! :leader (:desc "easy-hugo" "oh" #'easy-hugo))
+  :custom
+  (easy-hugo-default-ext ".org")
+  (easy-hugo-url "https://shanyouli.github.io")
+  (easy-hugo-basedir my-blog-dir)
+  (easy-hugo-postdir "content/posts")
+  :config
+  (after! evil (evil-set-initial-state 'easy-hugo-mode 'emacs)))
+#+end_src
+
+* 搜索与补全
+多文件搜索替换（color-rg）与 minibuffer 补全（Vertico）。
+
 ** color-rg
 当你需要使用 多文件搜索替换时，推荐使用 color-rg
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -2206,6 +2798,38 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
   :defer t
   :init (setq color-rg-mac-load-path-from-shell nil))
 #+end_src
+** Vertico
+#+begin_src emacs-lisp
+(when (modulep! :completion vertico)
+  (after! vertico
+    ;; BUG: see@https://github.com/doomemacs/doomemacs/issues/8770
+    ;; `vertico-count' 需要在 vertico 加载后设置，避免被其默认值覆盖
+    (setq vertico-count 10)))
+#+end_src
+*** 大文件搜索
+consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参考
+- [[https://emacs-china.org/t/emacs-rg-buffer/8347/17][emacs-china swiper-grep-or-line]]
+- [[https://github.com/minad/consult/wiki#consult-ripgrep-or-line-counsel-grep-or-swiper-equivalent][consult-wiki]]
+- [[https://github.com/minad/consult/issues/407#issuecomment-1868143867][consult-ripgrep-single-file]]
+#+begin_src emacs-lisp
+(use-package! consult
+  :when (modulep! :completion vertico)
+  :commands (my/consult-ripgrep-current-file)
+  :init
+  (defadvice! +my-default/search-buffer-a (fn)
+    :around #'+default/search-buffer
+    (interactive)
+    (if (too-long-file-p)
+        (my/consult-ripgrep-current-file)
+        (call-interactively fn)))
+  :config
+  (defun my/consult-ripgrep-current-file ()
+    "Call `consult-ripgrep' for the current buffer (a single file)."
+    (interactive)
+    (let ((consult-project-function (lambda (x) nil)))
+      (consult-ripgrep (list (shell-quote-argument buffer-file-name))))))
+#+end_src
+
 * AI
 ** agent-shell
 一个通过 acp 服务来继承 AI agent 服务的工具
@@ -2293,399 +2917,11 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
         (display-buffer buffer)
         (message "AI command finished.")))))))
 #+end_src
-
-** ai-code
-AI cmd line 集合工具
-#+begin_src emacs-lisp :tangle "packages.el"
-;; (package! ai-code)
-#+end_src
-#+begin_src emacs-lisp
-;; (use-package! ai-code
-;;   :init
-;;   (map! (:leader (:desc "ai code" "o I" #'ai-code-menu)))
-;;   :defer t
-;;   :config
-;;   (ai-code-set-backend 'codex)
-;;   (setq ai-code-auto-test-type 'ask-me)
-;;   (after! 'eval (ai-code-backends-infra-evil-setup))
-;;   (after! 'magit (ai-code-magit-setup-transients)))
-#+end_src
 * 工具
-** common
+** psearch
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! psearch :recipe (:host github :repo "twlz0ne/psearch.el"
                            :files ( "psearch.el" )))
-#+end_src
-** 拼音配置
-**** lib 包
-[[https://github.com/cute-jumper/pinyinlib.el][pinyinlib]] 基本上所有通过拼音首字母搜索字符的都是通过该包实现的
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! pinyinlib)
-#+end_src
-#+begin_src emacs-lisp
-(use-package! pinyinlib
-  :autoload (pinyinlib-build-regexp-char pinyinlib-build-regexp-string))
-
-(defcustom my-pinyin-search-prefix-char ?:
-     "The prefix character when using consult/ivy/orderless.etc to search Pinyin."
-     :group 'pinyin
-     :type 'character)
-#+end_src
-**** avy
-使用 [[https://github.com/cute-jumper/ace-pinyin][ace-pinyin]] 为 avy-mode 添加跳转中文字符配置
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! ace-pinyin)
-#+end_src
-#+begin_src emacs-lisp
-(use-package! ace-pinyin
-  :after avy
-  :init (setq ace-pinyin-use-avy t)
-  :config (ace-pinyin-global-mode 1))
-#+end_src
-**** evil-pinyin
-[[https://github.com/laishulu/evil-pinyin/tree/master][evil-pinyin]]：支持 ~f/F/t/T~ 行内定位汉字和英文，也支持 ~evil-snipe~ 中的 ~s/S~ 进行汉字和双字母定位, 同时可以使用 evil-search 进行拼音搜索
-[[https://github.com/cute-jumper/evil-find-char-pinyin][evil-find-char-pinyin]]: 仅支持 ~f/F/t/T~ 的汉字和英文，通过 ~(evil-find-char-pinyin-toggle-snipe-integration t)~ 来开启对 evil-snipe 的支持，不支持 ~/?~ 进行搜索。
-#+begin_src emacs-lisp :tangle "packages.el"
-(when (modulep! :editor evil +everywhere)
-  ;; evil-find-char-pinyin 如果仅希望在使用 Ff tT Ss 时可以进行拼音搜索，请使用它
-  ;; (package! evil-find-char-pinyin)
-  (package! evil-pinyin
-    :recipe (:build (:not autoloads))))
-#+end_src
-evil-find-char-pinyin 配置
-#+begin_src emacs-lisp :tangle "no"
-(use-package! evil-find-char-pinyin
-  :when (modulep! :editor evil +everywhere)
-  :after evil
-  :defer 2
-  :config
-  (evil-find-char-pinyin-mode +1)
-  (evil-find-char-pinyin-toggle-snipe-integration t))
-#+end_src
-evil-pinyin
-#+begin_src emacs-lisp
-(use-package! evil-pinyin
-  :when (modulep! :editor evil +everywhere)
-  :after evil
-  :config
-  (setq-default evil-pinyin-with-search-rule 'always)
-  (global-evil-pinyin-mode 1))
-#+end_src
-**** 搜索模块 pinyin 搜索
-让 ivy/vertico 支持 pinyin 首字母搜索
-参考:
-1. [[https://emacs-china.org/t/consult-advice-lambda/23130/5][consult 构建正则的函数不再在外部接收参数后，如何使用 advice 处理其在内部 lambda 接收的参数]]
-#+begin_src emacs-lisp
-(cond ((modulep! :completion vertico)
-       (defadvice! +my--consult-py-regexp-compiler-a (input type ignore-case)
-         "Compile the INPUT string to a list of regular expressions.
-
-The function should return a pair, the list of regular expressions and a
-highlight function. The highlight function should take a single
-argument, the string to highlight given the INPUT. TYPE is the desired
-type of regular expression, which can be `basic', `extended', `emacs' or
-`pcre'. If IGNORE-CASE is non-nil return a highlight function which
-matches case insensitively."
-         :override #'consult--default-regexp-compiler
-         (setq input
-               (consult--split-escaped
-                (if (char-equal my-pinyin-search-prefix-char (string-to-char input))
-                    ;; Detect the first entered character. If it matches
-                    ;; `my-consult-py-prefix', convert the subsequent
-                    ;; characters into Pinyin regexp.
-                    (pinyinlib-build-regexp-string (substring input 1))
-                  input)))
-         (cons
-          (mapcar (lambda (x) (consult--convert-regexp x type)) input)
-          (when-let (regexps
-                     (seq-filter #'consult--valid-regexp-p input))
-            (apply-partially #'consult--highlight-regexps regexps ignore-case))))
-       (after! orderless
-         (defun my-orderless-pinyin-regexp (component)
-           (orderless-regexp (pinyinlib-build-regexp-string component)))
-         (add-to-list 'orderless-affix-dispatch-alist (cons `,my-pinyin-search-prefix-char 'my-orderless-pinyin-regexp))
-         )
-       )
-      ((modulep! :completion ivy)
-       (after! ivy
-         (defun my-ivy-re-builder-pinyin (str)
-           (or (my-ivy-pinyin-to-utf8 str)
-             (ivy--regex-plus str)
-             (ivy-regex-ignore-order)))
-         (setq ivy-re-builders-alist '((t . re-builder-pinyin)))
-         (defun my-ivy-pinyin-regexp-string (str)
-           (progn (cond ((equal str ".*")
-                       ".*")
-                      (t (pinyinlib-build-regexp-string str t)))))
-         (defun my-ivy-pinyin-regexp-helper (str)
-           (cond ((equal str "")
-                ".*")
-               ((equal str "")
-                nil)
-               (t str)))
-
-         ;; this function can remove `pinyin' match
-         ;; (defun my-ivy-pinyin-to-utf8 (str) nil)
-         (defun my-ivy-pinyin-to-utf8 (str)
-           (cond ((equal o (length str))
-                nil)
-               ((char-equal my-pinyin-search-prefix (string-to-char str))
-                (mapconcat 'my-ivy-pinyin-regexp-string
-                           (remove nil (mapcar 'my-ivy-pinyin-regexp-helper
-                                               (split-string (substring str 1) "")))
-                           ""))
-               nil))
-         )))
-#+end_src
-
-** Input
-基本 toggle-input-method
-#+begin_src emacs-lisp
-(map! "C-\\" #'+toggle-input-method)
-#+end_src
-- 根据输入法是否启用设置不同的光标配色
-#+begin_src emacs-lisp
-(add-hook! doom-load-theme #'my-refresh-cursor-color-cache)
-;; 2. 输入法状态切换钩子
-(add-hook 'input-method-activate-hook   (lambda () (my-apply-cursor-style t)))
-(add-hook 'input-method-deactivate-hook (lambda () (my-apply-cursor-style nil)))
-
-(after! evil
-  ;; 插入模式退出时根据输入法状态恢复颜色
-  (add-hook! evil-insert-state-exit (my-apply-cursor-style current-input-method))
-  ;; 插入模式进入时关闭输入法 (如果需要)
-  ;; (add-hook! evil-insert-state-entry (when current-input-method (deactivate-input-method)))
-  ;; 状态切换时(如切到 Emacs State) 重新校验颜色
-  ;; (add-hook! evil-state-transition (my-apply-cursor-style current-input-method))
-  )
-#+end_src
-*** rimel
-一款基于 liberime 的包，比 emacs-rime 更轻量的中文输入法[fn:6], 更多讨论[[https://emacs-china.org/t/liberime-emacs-rime/31225][emacs-china rimel 发布]]
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! liberime :built-in 'prefer)
-;; (package! rimel :recipe (:host github :repo "jixiuf/rimel") :pin "9335691b23687d6dec602c82e32500c446dbb749")
-(package! rimel :built-in 'prefer)
-#+end_src
-#+begin_src emacs-lisp
-(use-package! rimel
-  :defer t
-  :init
-  (defadvice! my-toggle-input-method-a (&rest _)
-    "once load rimel"
-    :before #'toggle-input-method
-    (when (and (not (featurep 'rimel))
-               (string= "rimel" default-input-method))
-      (require 'rimel nil t))
-    (advice-remove 'toggle-input-method #'my-toggle-input-method-a))
-
-  (setopt default-input-method "rimel")
-  :hook (insert-translated-name-active . (lambda ()
-                                           (when (and (not (featurep 'rimel))
-                                                      (string= "rimel" default-input-method))
-                                               (require 'rimel nil t))))
-  :custom
-  (rimel-show-candidate 'posframe) ; 优先使用 posframe
-  (rimel-highlight-first t) ; 高亮第一个候选项
-  (rimel-posframe-style 'vertical) ; or horizontal
-  (rimel-posframe-min-width 15)
-  (rimel-disable-predicates
-      '(rimel-predicate-prog-in-code-p
-        rimel-predicate-after-alphabet-char-p
-        rimel-predicate-current-uppercase-letter-p
-        rimel-predicate-evil-mode-p))
-  :config
-  (push '(?\C-` . "C-<grave>") rimel-keymap))
-#+end_src
-
-*** Dired
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! dirvish :built-in 'prefer)
-#+end_src
-#+begin_src emacs-lisp
-(after! dired
-  (use-package! dired-async
-    :commands (dired-async-do-rename
-               dired-async-do-symlink
-               dired-async-do-copy
-               dired-async-do-hardlink))
-
-  (define-key! dired-mode-map
-    "RET" #'dired-find-alternate-file
-    "<backspace>" #'dired-up-directory
-    "C" #'dired-async-do-copy
-    "H" #'dired-async-do-hardlink
-    "R" #'dired-async-do-rename
-    "S" #'dired-async-do-symlink)
-  (when IS-MAC
-    (when-let (ls (executable-find "ls"))
-      (unless (string-prefix-p "/bin/ls" ls)
-        ;; HACK: "-v" some not like gnuls
-        (setq dired-listing-switches (string-join (list "-ahl" "--group-directories-first") " "))
-        (setq insert-directory-program ls)))))
-
-(after! dirvish
-  (setq dirvish-use-mode-line nil
-        ;; dirvish-use-header-line nil
-        dirvish-cache-dir (concat doom-cache-dir "dirvish/")
-        dirvish-hide-details nil)
-  (set-popup-rule! "^ ?\\*Dirvish.*" :ignore t)
-  (map! :map dirvish-mode-map
-        :n  "?"   #'dirvish-dispatch
-        :n  "q"   #'dirvish-quit
-        :ng "a"   #'dirvish-quick-access
-        :ng "f"   #'dirvish-file-info-menu
-        :ng "y"   #'dirvish-yank-menu
-        :ng "s"   #'dirvish-quicksort
-        :ng "TAB" #'dirvish-subtree-toggle
-        :ng "M-t" #'dirvish-layout-toggle
-        :ng "M-b" #'dirvish-history-go-backward
-        :ng "M-f" #'dirvish-history-go-forward
-        :ng "M-n" #'dirvish-narrow
-        :ng "M-m" #'dirvish-mark-menu
-        :ng "M-s" #'dirvish-setup-menu
-        :ng "M-e" #'dirvish-emerge-menu
-        :map dired-mode-map
-        "C-c C-r" #'dirvish-rsync)
-  ;; (setq dirvish-attributes '(file-size collapse nerd-icons)) ; git-msg
-  ;; (when (modulep! :ui vc-gutter)
-  ;;   (push 'vc-state dirvish-attributes))
-  ;; (when (featurep 'diredfl)
-  ;;   (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode))
-  )
-#+end_src
-*** Vertico
-#+begin_src emacs-lisp
-(when (modulep! :completion vertico)
-  (after! vertico
-    ;; BUG: see@https://github.com/doomemacs/doomemacs/issues/8770
-    (unless (fboundp 'set-local) (require 'compat-31))
-;; (run-with-idle-timer 0.4 nil (lambda () (setq vertico-count 10)))
-    (setq vertico-count 10)
-    ))
-#+end_src
-**** 大文件搜索
-consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参考
-- [[https://emacs-china.org/t/emacs-rg-buffer/8347/17][emacs-china swiper-grep-or-line]]
-- [[https://github.com/minad/consult/wiki#consult-ripgrep-or-line-counsel-grep-or-swiper-equivalent][consult-wiki]]
-- [[https://github.com/minad/consult/issues/407#issuecomment-1868143867][consult-ripgrep-single-file]]
-#+begin_src emacs-lisp
-(use-package! consult
-  :when (modulep! :completion vertico)
-  :commands (my/consult-ripgrep-current-file)
-  :init
-  (defadvice! +my-default/search-buffer-a (fn)
-    :around #'+default/search-buffer
-    (interactive)
-    (if (too-long-file-p)
-        (my/consult-ripgrep-current-file)
-        (call-interactively fn)))
-  :config
-  (defun my/consult-ripgrep-current-file ()
-    "Caall `consult-ripgrep' for the current buffer (a single file)."
-    (interactive)
-    (let ((consult-project-function (lambda (x) nil)))
-      (consult-ripgrep (list (shell-quote-argument buffer-file-name))))))
-#+end_src
-
-** lsp 配置
-*** lsp-bridge
-lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服务工具
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! lsp-bridge
-  :recipe (:host github :repo "manateelazycat/lsp-bridge"
-           :files ("*.el" "*.py" "core" "langserver" "resources" "multiserver")
-           :build (:not compile native-compile)))
-(package! acm
-  :recipe (:host github :repo "manateelazycat/lsp-bridge" :files ("acm/*" "acm/icons")
-           :build (:not compile native-compile)))
-#+end_src
-
-#+begin_src emacs-lisp
-(use-package! lsp-bridge
-  ;; :hook (doom-first-buffer-hook . enable-lsp-bridge-for-modes)
-  ;; :init (require 'acm) ;; Fix acm-silent is a void function error
-  :commands (my/lsp-use-bridge my/lsp-switch-backend)
-  :config
-  ;; (setq lsp-bridge-enable-log nil)
-  ;; (setq lsp-bridge-enable-diagnostics nil)
-  ;; (setq acm-enable-dabbrev nil)
-  (setq lsp-bridge-disable-backup nil)
-  (setq lsp-bridge-enable-auto-import t)
-  (setq lsp-bridge-completion-stop-commands
-        '(corfu-complete
-          corfu-insert
-          undo-tree-undo
-          undo-tree-redo
-          save-buffer
-          evil-normal-state))
-  (set-lookup-handlers! 'lsp-bridge-mode
-    :definition #'lsp-bridge-find-def
-    :references #'lsp-bridge-find-references
-    :documentation #'lsp-bridge-lookup-documentation
-    :implementations #'lsp-bridge-find-impl)
-  ;; Above setter will override elisp's definition handler
-  (set-lookup-handlers! '(emacs-lisp-mode lisp-interaction-mode helpful-mode)
-    :definition    #'+emacs-lisp-lookup-definition
-    :documentation #'+emacs-lisp-lookup-documentation)
-  ;; lsp-bridge-ref-mode 有自己的配置方法，使用 emacs
-  (after! evil (evil-set-initial-state 'lsp-bridge-ref-mode 'emacs))
-  ;; (defadvice! ++javascript-init-lsp-or-tide-maybe-h ()
-  ;;   :override #'+javascript-init-lsp-or-tide-maybe-h
-  ;;   nil)
-  (cl-pushnew '(lua-ts-mode . "sumneko") lsp-bridge-single-lang-server-mode-list :test #'equal)
-
-  (set-popup-rule! "^\\*lsp-bridge-ref\\*" :size 0.25 :vslot -4 :select t :quit t :ttl 0)
-
-  ;; HACK: 避免在为 org 文件中代码块上色时，激活 lsp-bridge-mode，导致卡顿
-  (after! org-src
-    (defadvice! my/org-src-font-lock-fontify-a (fn &rest args)
-      ""
-      :around #'org-src-font-lock-fontify-block
-      (let ((original-lsp-bridge-mode (symbol-function 'lsp-bridge-mode)))
-        (unwind-protect
-            (progn
-              (fset 'lsp-bridge-mode #'ignore)
-              (apply fn args))
-          (fset 'lsp-bridge-mode original-lsp-bridge-mode)))))
-  (defadvice! lsp-bridge--disable-a (&rest _)
-    :after #'lsp-bridge--disable
-    (cond ((modulep! :completion corfu)
-                     (corfu-mode +1))
-                    ((modulep! :completion company)
-                     (company-mode +1))))
-  (add-hook 'lsp-bridge-mode-hook
-            (lambda ()
-              (cond ((modulep! :completion corfu)
-                     (corfu-mode -1))
-                    ((modulep! :completion company)
-                     (company-mode -1))))))
-
-(use-package! acm
-  :defer t
-  :config
-  (setq acm-enable-quick-access t
-        acm-backend-yas-match-by-trigger-keyword t
-        acm-enable-tabnine nil
-        acm-enable-codeium nil)
-  (defun my/acm-toggle-tabnine ()
-    (interactive)
-    (setq acm-enable-tabnine (not acm-enable-tabnine))
-    (when (and acm-enable-tabnine (bound-and-true-p lsp-bridge-mode))
-      (lsp-bridge-restart-process))))
-#+end_src
-
-*** eglot 配置
-- 安装
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! eglot-booster :recipe (:host github :repo "jdtsmith/eglot-booster"))
-#+end_src
-- 使用
-#+begin_src emacs-lisp
-(when (modulep! :tools lsp +eglot)
-  (after! eglot
-    (use-package! eglot-booster
-      :autoload eglot-booster-mode
-      :init (eglot-booster-mode +1))))
 #+end_src
 ** term 工具
 + term 常用按键
@@ -2890,7 +3126,7 @@ nov
 **** eww 浏览器
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! link-hint)
-(package! shr)
+;; `shr' 是 Emacs 内置库（net/shr.el），无需（也无法）通过 straight 安装
 #+end_src
 #+begin_src emacs-lisp
 (use-package eww
@@ -2974,220 +3210,6 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
   (dolist (emoji emojify-disabled-emojis)
     (remhash emoji emojify-emojis)))
 #+end_src
-** edit
-*** Puni
-通用、可定制的语法删除
-#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
-(package! puni :recipe (:host github :repo "AmaiKinono/puni") :built-in 'prefer)
-#+end_src
-#+begin_src emacs-lisp
-(defadvice! +my-global-smartparens-mode-a ()
-  :override #'smartparens-global-mode nil)
-
-(use-package! elec-pair
-  :hook (after-init . electric-pair-mode)
-  ;; :init (setq electric-pair-inhibit-predicate 'electric-pair-conservative-inhibit)
-  :config
-  (defun my-normal-word-before-point-p (position n fn)
-    "A normal word exists before POSITION.
-N characters before current point is checked.
-FN checks these characters belong to normal word characters."
-    (save-excursion
-      (goto-char position)
-      ;; sample N characters before POSITION
-      (let* ((rlt t)
-             (i 0))
-        (while (and (< i n) rlt)
-          (let* ((c (char-before (- (point) i))))
-            (when (not (and c (funcall fn c)))
-              (setq rlt nil)))
-          (setq i (1+ i)))
-        rlt)))
-  (defun my-electric-pair-inhibit (char)
-    "Customize electric pair when input CHAR."
-    (let* (rlt
-           (quote-chars '(34 39))
-           (word-fn (lambda (c)
-                      (or (and (<= ?a c) (<= c ?z))
-                          (and (<= ?A c) (<= c ?Z))
-                          (and (<= ?0 c) (<= c ?9))))))
-      (cond
-       ((and (memq major-mode '(minibuffer-inactive-mode))
-             (not (string-match "^Eval:" (buffer-string))))
-        (setq rlt t))
-
-       ;; Don't insert extra single/double quotes at the end of word
-       ;; Also @see https://github.com/redguardtoo/emacs.d/issues/892#issuecomment-740259242
-       ((and (memq (char-before (point)) quote-chars)
-             (my-normal-word-before-point-p (1- (point)) 4 word-fn))
-        (setq rlt t))
-
-       (t
-        (setq rlt (electric-pair-default-inhibit char))))
-
-      rlt))
-  ;; {{ @see https://debbugs.gnu.org/cgi/bugreport.cgi?bug=55340
-  ;; `new-line-indent` disables `electric-indent-mode'
-  (defun my-electric-pair-open-newline-between-pairs-psif-hack (orig-func &rest args)
-    (ignore orig-func args)
-    (when (and (if (functionp electric-pair-open-newline-between-pairs)
-                   (funcall electric-pair-open-newline-between-pairs)
-                 electric-pair-open-newline-between-pairs)
-               (eq last-command-event ?\n)
-               (< (1+ (point-min)) (point) (point-max))
-               (eq (save-excursion
-                     (skip-chars-backward "\t\s")
-                     (char-before (1- (point))))
-                   (matching-paren (char-after))))
-      (save-excursion (newline-and-indent 1))))
-  (advice-add 'electric-pair-open-newline-between-pairs-psif
-              :around
-              #'my-electric-pair-open-newline-between-pairs-psif-hack)
-  ;; }}
-  (setq electric-pair-inhibit-predicate 'my-electric-pair-inhibit))
-
-(use-package! puni
-  :hook (prog-mode . puni-mode)
-  :init
-  (map! :nv "v" (general-predicate-dispatch 'puni-expand-region
-                  (or (evil-normal-state-p)
-                      (eq (evil-visual-type) 'line))
-                  'evil-visual-char)
-        :nv "C-v" (general-predicate-dispatch 'puni-contract-region
-                    (eq puni--region-history nil) 'evil-visual-block))
-  :config
-  (defun my/puni-backspace ()
-    "If the cursor is preceded by a blank character that is not a newline and is
-not the selection area, the `backward-delete-char-untabify' will be called,
-otherwise `puni-backward-delete-char' is used"
-    (interactive)
-    (if (and (not (use-region-p)) (looking-back "[ \f\t\v]"))
-        (let ((backward-delete-char-untabify-method 'hungry))
-          (call-interactively #'backward-delete-char-untabify))
-      (puni-backward-delete-char)))
-
-  (defun my/backward-block ()
-    (unless (bobp)
-      (let ((word-beg (save-excursion (when (forward-word -1) (point)))))
-        (puni--backward-same-syntax word-beg))))
-
-  (defun my/forward-block ()
-    "Go forward a block.
-Return the point if success.
-
-A block is a continuous region with the same syntax, which
-contains no more than 1 word.  See the implementation for
-details."
-    (unless (eobp)
-      ;; A word may actually end at a position where the syntax on both sides are
-      ;; "word", e.g., when subword-mode is enabled.
-      (let ((word-end (save-excursion (when (forward-word) (point)))))
-        (puni--forward-same-syntax word-end))))
-  (defun my/bob-error ()
-    "Signal an error if point is at the beginning of buffer."
-    (when (bobp) (signal 'beginning-of-buffer nil)))
-
-  (defun my/eob-error ()
-    "Signal an error if point is and the end of buffer."
-    (when (eobp) (signal 'end-of-buffer nil)))
-
-  (defun my/backwrd-word ()
-    (interactive)
-    (my/bob-error)
-    (when (eq (puni--syntax-char-after (- (point) 2)) ?w)
-      (backward-char))
-    (my/backward-block))
-
-  (defun my/forward-word ()
-    "A finer version of `forward-word'.
-If there's *only one* non-word char between point and next word,
-move after it.  Then jump forward by a block.  A block is a
-continuous region with the same syntax, like a word, a bunch of
-whitespaces/punctuations, etc.
-
-This doesn't fly over most punctuations, while `forward-word'
-does."
-    (interactive)
-    (my/eob-error)
-    (when (eq (puni--syntax-char-after (1+ (point))) ?w)
-      (forward-char))
-    (my/forward-block))
-
-  (defun my/forward-delete-word ()
-    "Delete word forward while keeping expressions balanced."
-    (interactive)
-    (if (use-region-p)
-        (puni-delete-active-region)
-      (puni-soft-delete-by-move #'my/forward-word nil nil nil 'jump-and-reverse-delete)))
-
-  (defun my/backward-delete-word ()
-    "Delete word backward while keeping expressions balanced."
-    (if (use-region-p)
-        (puni-delete-active-region)
-      (puni-soft-delete-by-move #'my/backward-word nil nil nil 'jump-and-reverse-delete)))
-
-  (defun my/kill-line ()
-    "Kill a line forward while keeping expressions balanced.
-If nothing can be deleted, kill backward.  If still nothing can be
-deleted, kill the pairs around point."
-    (interactive)
-    (let ((bounds (puni-bounds-of-list-around-point)))
-      (if (eq (car bounds) (cdr bounds))
-          (when-let ((sexp-bounds (puni-bounds-of-sexp-around-point)))
-            (puni-delete-region (car sexp-bounds) (cdr sexp-bounds) 'kill))
-        (if (eq (point) (cdr bounds))
-            (puni-backward-kill-line)
-          (puni-kill-line)))))
-
-  (setcdr puni-mode-map nil)
-  (map! :map puni-mode-map
-    "<DEL>" #'my/puni-backspace
-    "C-d" #'puni-forward-delete-char
-    "M-d" #'my/forward-delete-word
-    "M-DEL" 'my/backward-delete-word
-    "C-k" 'my/kill-line
-    "C-u" 'puni-backward-kill-line
-    "C-DEL" 'puni-force-delete
-    "C-M-f" 'puni-forward-sexp
-    "C-M-b" 'puni-backward-sexp
-    "C-M-a" 'puni-beginning-of-sexp
-    "C-M-e" 'puni-end-of-sexp))
-#+end_src
-*** separedit
-#+begin_quote
-separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码块
-#+end_quote
-
-#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
-(package! separedit :recipe (:host github :repo "twlz0ne/separedit.el"))
-#+end_src
-更多用法参考:
-[[https://emacs-china.org/t/separedit-el-docstring/11196/7][separedit.el: 在单独
-的缓冲区编辑注释、docstring 或其中的代码块]]
-#+begin_src emacs-lisp
-(use-package! separedit
-  :init
-  (my/leader ";" '(separedit :wk "comment"))
-  :config
-  (set-popup-rule! "\\*edit-indirect " :side 'bottom :size .5 :select t :quit nil)
-  (custom-set-variables '(separedit-default-mode 'org-mode)))
-#+end_src
-** disable mouse
-不用鼠标操作 emacs inhibit-mouse
-#+begin_src emacs-lisp :tangle "packages.el"
-(package! inhibit-mouse)
-#+end_src
-#+begin_src emacs-lisp
-(use-package! inhibit-mouse
-  :hook (doom-first-buffer-hook . inhibit-mouse-mode)
-  :custom
-  ;; Disable highlighting of clickable text such as URLs and hyperlinks when
-  ;; hovered by the mouse pointer.
-  (inhibit-mouse-adjust-mouse-highlight t)
-
-  ;; Disables the use of tooltips (show-help-function) during mouse events.
-  (inhibit-mouse-adjust-show-help-function t))
-#+end_src
 ** noflet
 用来，当我退出 emacs 时，不会提示有一些子命令正在运行, 参考来源 [[https://github.com/manateelazycat/lazycat-emacs/blob/8087ff9be53e94f1c82d5d58002667db9529262a/site-lisp/config/init-generic.el#L135][manateelazycat/init-generic.el]]
 #+begin_src emacs-lisp :tangle "packages.el"
@@ -3197,27 +3219,11 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 (use-package! noflet
   :autoload noflet
   :init
-  (defadvice! +no-query-kill-emacs-a (orign &rest args)
+  (defadvice! +no-query-kill-emacs-a (orig-fn &rest args)
     :around #'no-query-kill-emacs
-    (noflet ((process-list ())) (apply orign args)))
+    (noflet ((process-list ())) (apply orig-fn args)))
   (setq kill-buffer-query-functions
         (remq 'process-kill-buffer-query-function kill-buffer-query-functions)))
-#+end_src
-** easy-hugo
-=hugo=​的 emacs 管理工具
-#+begin_src emacs-lisp :tangle (if (executable-find "hugo") "packages.el" "no") :noweb-ref none
-(package! easy-hugo)
-#+end_src
-#+begin_src emacs-lisp :tangle (if (executable-find "hugo") "yes" "no") :noweb-ref none
-(use-package! easy-hugo
-  :init (map! :leader (:desc "easy-hugo" "oh" #'easy-hugo))
-  :custom
-  (easy-hugo-default-ext ".org")
-  (easy-hugo-url "https://shanyouli.github.io")
-  (easy-hugo-basedir my-blog-dir)
-  (easy-hugo-postdir "content/posts")
-  :config
-  (after! evil (evil-set-initial-state 'easy-hugo-mode 'emacs)))
 #+end_src
 ** dwim-shell-command
 一个更好的在 emacs 中执行 shell 命令的工具
@@ -3293,108 +3299,6 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
     (format "atool -F .tar.xz --add %s '<<*>>'" file)
     :utils "atool")))
 #+end_src
-** evil
-emacs 中模拟 vim 按键风格的神器
-**** evil-escape
-Use JK as a shortcut button for <ESC>
-#+begin_src emacs-lisp
-(setq evil-escape-delay 0.2)
-#+end_src
-** 中文日历增强
-使用[[https://github.com/xwl/cal-china-x][cal-china-x]]加强日历配置
-#+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
-(package! cal-china-x)
-#+end_src
-时间解析增加中文拼音
-#+begin_src emacs-lisp
-(use-package! parse-time
-  :defer t
-  :config
-  (setq parse-time-months
-        (append '(("yiy" . 1) ("ery" . 2) ("sany" . 3)
-                  ("siy" . 4) ("wuy" . 5) ("liuy" . 6)
-                  ("qiy" . 7) ("bay" . 8) ("jiuy" . 9)
-                  ("shiy" . 10) ("shiyiy" . 11) ("shiery" . 12)
-                  ("yiyue" . 1) ("eryue" . 2) ("sanyue" . 3)
-                  ("siyue" . 4) ("wuyue" . 5) ("liuyue" . 6)
-                  ("qiyue" . 7) ("bayue" . 8) ("jiuyue" . 9)
-                  ("shiyue" . 10) ("shiyiyue" . 11) ("shieryue" . 12))
-                parse-time-months))
-
-  (setq parse-time-weekdays
-        (append '(("zri" . 0) ("zqi" . 0)
-                  ("zyi" . 1) ("zer" . 2) ("zsan" . 3)
-                  ("zsi" . 4) ("zwu" . 5) ("zliu" . 6)
-                  ("zr" . 0) ("zq" . 0)
-                  ("zy" . 1) ("ze" . 2) ("zs" . 3)
-                  ("zsi" . 4) ("zw" . 5) ("zl" . 6))
-                parse-time-weekdays)))
-#+end_src
-中文节日设置
-#+begin_src emacs-lisp
-(use-package! cal-china-x
-  :commands cal-china-x-setup
-  :hook (after-init . cal-china-x-setup)
-  :config
-  ;; 重要节日设置
-  (setq cal-china-x-important-holidays cal-china-x-chinese-holidays)
-  ;; 所有节日设置
-  (setq cal-china-x-general-holidays
-        '(;;公历节日
-          (holiday-fixed 1 1 "元旦")
-          (holiday-fixed 2 14 "情人节")
-          (holiday-fixed 3 8 "妇女节")
-          (holiday-fixed 3 14 "白色情人节")
-          (holiday-fixed 4 1 "愚人节")
-          (holiday-fixed 5 1 "劳动节")
-          (holiday-fixed 5 4 "青年节")
-          (holiday-float 5 0 2 "母亲节")
-          (holiday-fixed 6 1 "儿童节")
-          (holiday-float 6 0 3 "父亲节")
-          (holiday-fixed 9 10 "教师节")
-          (holiday-fixed 10 1 "国庆节")
-          (holiday-fixed 10 2 "国庆节")
-          (holiday-fixed 10 3 "国庆节")
-          (holiday-fixed 10 24 "程序员节")
-          (holiday-fixed 11 11 "双 11 购物节")
-          (holiday-fixed 12 25 "圣诞节")
-          ;; 农历节日
-          (holiday-lunar 12 30 "春节" 0)
-          (holiday-lunar 1 1 "春节" 0)
-          (holiday-lunar 1 2 "春节" 0)
-          (holiday-lunar 1 15 "元宵节" 0)
-          (holiday-solar-term "清明" "清明节")
-          (holiday-solar-term "小寒" "小寒")
-          (holiday-solar-term "大寒" "大寒")
-          (holiday-solar-term "立春" "立春")
-          (holiday-solar-term "雨水" "雨水")
-          (holiday-solar-term "惊蛰" "惊蛰")
-          (holiday-solar-term "春分" "春分")
-          (holiday-solar-term "谷雨" "谷雨")
-          (holiday-solar-term "立夏" "立夏")
-          (holiday-solar-term "小满" "小满")
-          (holiday-solar-term "芒种" "芒种")
-          (holiday-solar-term "夏至" "夏至")
-          (holiday-solar-term "小暑" "小暑")
-          (holiday-solar-term "大暑" "大暑")
-          (holiday-solar-term "立秋" "立秋")
-          (holiday-solar-term "处暑" "处暑")
-          (holiday-solar-term "白露" "白露")
-          (holiday-solar-term "秋分" "秋分")
-          (holiday-solar-term "寒露" "寒露")
-          (holiday-solar-term "霜降" "霜降")
-          (holiday-solar-term "立冬" "立冬")
-          (holiday-solar-term "小雪" "小雪")
-          (holiday-solar-term "大雪" "大雪")
-          (holiday-solar-term "冬至" "冬至")
-          (holiday-lunar 5 5 "端午节" 0)
-          (holiday-lunar 8 15 "中秋节" 0)
-          (holiday-lunar 7 7 "七夕情人节" 0)
-          (holiday-lunar 12 8 "腊八节" 0)
-          (holiday-lunar 9 9 "重阳节" 0)))
-  ;; 设置日历的节日，通用节日已经包含了所有节日
-  (setq calendar-holidays (append cal-china-x-general-holidays)))
-#+end_src
 ** 字典
 *** insert-translated-name
 一个很好用的中文翻译为英文插件
@@ -3426,16 +3330,16 @@ Use JK as a shortcut button for <ESC>
           ((string-equal insert-translated-name-translate-engine "trans")
            (setq insert-translated-name-translate-engine "deeplx"))))
   (defvar insert--evil-last-status-is-edit-p nil "缓存当前的 evil state 是否为编辑模式")
-  (defvar insert--my-auto-space-mode-p nil "缓存当前的 my-auto-space-mode 的状态")
-  (defadvice! +insert-translated-name-active (fn &rest args)
+  (defadvice! +insert-translated-name-active (&rest _)
     "处理某些可能影响 `insert-translated-name-active' 的行为."
     :before #'insert-translated-name-active
     (doom-run-hooks 'insert-translated-name-active-hook))
-  (defadvice! +insert-translated-name-inactive (fn &rest args)
+  (defadvice! +insert-translated-name-inactive (&rest _)
+    "处理某些可能影响 `insert-translated-name-inactive' 的行为."
     :after #'insert-translated-name-inactive
     (doom-run-hooks 'insert-translated-name-inactive-hook))
 
-  (add-hook 'insert-translate-name-active-hook
+  (add-hook 'insert-translated-name-active-hook
             (lambda ()
               (when (bound-and-true-p evil-mode)
                 (setq my-evil-temp-status-is-edit-p
@@ -3484,6 +3388,8 @@ Use JK as a shortcut button for <ESC>
 (use-package! gt
   :commands (gt-do-translate-prompt gt-do-sdcv gt-do-text-utility)
   :init
+  (defvar gt-pin-posframe-bdcolor nil
+    "Pin posframe 边框颜色，主题切换时由 `doom-load-theme-hook' 更新。")
   (setopt gt-langs '(en zh)
           gt-buffer-render-follow-p t
           gt-buffer-render-window-config '((display-buffer-reuse-window display-buffer-in-direction)
@@ -3570,21 +3476,6 @@ Use JK as a shortcut button for <ESC>
     (interactive)
     (gt--do-translate 'sdcv)))
 #+end_src
-*** 按键配置
-#+begin_src emacs-lisp
-;; (map! :leader
-;;       :desc "zh2en" "it" #'insert-translated-name-insert
-;;       (:prefix-map ("iT" . "ZH-EN")
-;;        :desc "underline" "u" #'insert-translated-name-insert-with-underline
-;;        :desc "line" "l" #'insert-translated-name-insert-with-line
-;;        :desc "camel" "c" #'insert-translated-name-insert-with-camel
-;;        :desc "origin" "o" #'insert-translated-name-insert-original-translation)
-;;       (:prefix-map ("v" . "visual")
-;;        :desc "fanyi whole buffer" "f"  #'english-teacher-follow-mode
-;;        :desc "youdao" "y" #'my/youdao-dictionary-point
-;;        (:when (executable-find "sdcv")
-;;         :desc "sdcv" "s" #'my/sdcv-point)))
-#+end_src
 ** pass
 #+begin_src emacs-lisp
 (when (modulep! :tools pass)
@@ -3592,8 +3483,7 @@ Use JK as a shortcut button for <ESC>
 #+end_src
 ** 音乐播放
 *** mpd
-#+begin_src emacs-lisp :tangle (if (executable-find "mpd") "packages.el" "no") :nonweb-ref none
-(package! mingus)
+#+begin_src emacs-lisp :tangle (if (executable-find "mpd") "packages.el" "no") :noweb-ref none
 (package! simple-mpc)
 #+end_src
 #+begin_src emacs-lisp :tangle (if (executable-find "mpd") "yes" "no")
@@ -3602,13 +3492,13 @@ Use JK as a shortcut button for <ESC>
 ;; Built-in mpc client
 (use-package! mpc
   :init
-  (defun restart-mpd
-      (interactive)
+  (defun restart-mpd ()
+    "Restart the music player daemon."
+    (interactive)
     (call-process "pkill" nil nil nil "mpd")
     (call-process "mpd")))
 
 ;; MPD Interface
-;; mingus
 
 (use-package! simple-mpc
   :custom-face
@@ -3682,7 +3572,7 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
     (defvar simple-mpc-current nil)
     (add-to-list 'global-mode-string '("" (:eval simple-mpc-current)))
 
-    (defun simple-mpc-current ()
+    (defun simple-mpc--refresh-current ()
       "Get current song information."
       (setq simple-mpc-current
             (when (derived-mode-p 'simple-mpc-mode)
@@ -3710,13 +3600,23 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
       (force-mode-line-update))
 
     (defvar simple-mpc--timer nil)
+    (defun simple-mpc--timer-fn ()
+      "Refresh the mode-line song info, stop the timer when idle."
+      (let ((buf (get-buffer simple-mpc-main-buffer-name)))
+        (if (not (buffer-live-p buf))
+            (simple-mpc-stop-timer)
+          (with-current-buffer buf
+            (simple-mpc--refresh-current)))))
     (defun simple-mpc-start-timer ()
       "Start simple-mpc timer to refresh current song."
-      (setq simple-mpc--timer (run-with-timer 1 1 #'simple-mpc-current)))
+      (unless (timerp simple-mpc--timer)
+        (setq simple-mpc--timer (run-with-timer 1 5 #'simple-mpc--timer-fn))))
     (defun simple-mpc-stop-timer ()
       "Stop simple-mpc timer."
       (when (timerp simple-mpc--timer)
-        (cancel-timer simple-mpc--timer)))
+        (cancel-timer simple-mpc--timer)
+        (setq simple-mpc--timer nil)))
+    (add-hook 'simple-mpc-mode-hook #'simple-mpc-start-timer)
     (simple-mpc-start-timer)))
 #+end_src
 *** empv
@@ -3847,39 +3747,8 @@ pip install grip
 #+end_src
 ** 纯文本
 *** 无行号边距
-我不介意左侧没有任何边距的 buffer，但是一旦剥离行号，buffer 就会感觉有点不对劲。
-
-#+begin_src emacs-lisp :tangle "yes"
-(defvar +text-mode-left-margin-width 1
-  "The `left-margin-width' to be used in `text-mode' buffers.")
-
-(defun +setup-text-mode-left-margin ()
-  (when (and (derived-mode-p 'text-mode)
-             (eq (current-buffer) ; Check current buffer is active.
-                 (window-buffer (frame-selected-window))))
-    (setq left-margin-width (if display-line-numbers
-                                0 +text-mode-left-margin-width))
-    (set-window-buffer (get-buffer-window (current-buffer))
-                       (current-buffer))))
-#+end_src
-
-现在我们只需要将它连接到所有可能表明条件发生变化或需要重新应用设置的事件。
-
-#+begin_src emacs-lisp
-;; (add-hook 'window-configuration-change-hook #'+setup-text-mode-left-margin)
-;; (add-hook 'display-line-numbers-mode-hook #'+setup-text-mode-left-margin)
-;; (add-hook 'text-mode-hook #'+setup-text-mode-left-margin)
-#+end_src
-
-Doom 有一个小问题，因为 ~doom/toggle-line-numbers~ 不运行 ~display-line-numbers-mode-hook~​，所以需要一些设置。
-
-#+begin_src emacs-lisp
-(defadvice! +doom/toggle-line-numbers--call-hook-a ()
-  :after #'doom/toggle-line-numbers
-  (run-hooks 'display-line-numbers-mode-hook))
-#+end_src
-
-最后，我想我真的很喜欢这个，我会继续在文本模式下删除行号。
+在 text-mode 中关闭行号，抵消 `:ui line-numbers' 模块默认挂载的
+`display-line-numbers-mode'。
 
 #+begin_src emacs-lisp
 (remove-hook 'text-mode-hook #'display-line-numbers-mode)
@@ -3893,9 +3762,13 @@ Emacs 可以显示 ANSI 颜色代码。然而，在 Emacs 28 之前，如果不�
   (when (>= emacs-major-version 28)
     (add-hook! 'text-mode-hook
       (unless (derived-mode-p 'org-mode)
-        ;; Apply ANSI color codes
-        (with-silent-modifications
-          (ansi-color-apply-on-region (point-min) (point-max) t))))))
+        (save-excursion
+          (goto-char (point-min))
+          ;; 先快速探测是否存在 ANSI 转义序列（CSI 以 ESC + "[" 开头），无则跳过开销
+          (when (search-forward "\e[" nil t)
+            ;; Apply ANSI color codes
+            (with-silent-modifications
+              (ansi-color-apply-on-region (point-min) (point-max) t))))))))
 #+end_src
 ** emacs-lisp
 :properties:
@@ -3941,8 +3814,8 @@ current buffer state and calls REPORT-FN when done."
         :command `(,(expand-file-name invocation-name invocation-directory)
                    "--batch"
                    "--eval" "(setq byte-compile-warnings '(not unresolved docstrings))"
-                   "-l" "~/.emacs.d/lisp/doom.el"
-                   "-l" "~/.emacs.d/lisp/doom-start.el"
+                   "-l" ,(expand-file-name "lisp/doom.el" doom-emacs-dir)
+                   "-l" ,(expand-file-name "lisp/doom-start.el" doom-emacs-dir)
                    ;; "--eval" "(setq load-prefer-newer t)" ; for testing
                    ,@(mapcan (lambda (path) (list "-L" path))
                              elisp-flymake-byte-compile-load-path)
@@ -3975,9 +3848,12 @@ current buffer state and calls REPORT-FN when done."
   (add-hook 'emacs-lisp-mode-hook
             (defun my-elisp-flymake-hook ()
               (when (doom-real-buffer-p (current-buffer))
-                (when (seq-find (lambda (dir) (file-in-directory-p (buffer-file-name) dir))
-                                '("~/.config" "~/.doom.d" "~/.emacs.d/lisp" "~/.emacs.d/modules"))
-                  (setq flymake-diagnostic-functions '(my-elisp-config-flymake-byte-compile)))
+                (when-let ((file (buffer-file-name)))
+                  (when (seq-find (lambda (dir) (file-in-directory-p file dir))
+                                  (list "~/.config"
+                                        (expand-file-name "lisp" doom-emacs-dir)
+                                        (expand-file-name "modules" doom-emacs-dir)))
+                    (setq flymake-diagnostic-functions '(my-elisp-config-flymake-byte-compile))))
                 (flymake-mode))))
   (when (boundp 'elisp-flymake-byte-compile-load-path)
     (cl-callf append elisp-flymake-byte-compile-load-path load-path))
@@ -4101,7 +3977,7 @@ Lisp function does not specify a special indentation."
 (with-no-warnings
 
   ;; Add remove buttons for advices
-  (add-hook 'help-mode-hook 'cursor-sensor-mode)
+  (add-hook 'help-mode-hook #'cursor-sensor-mode)
 
   (defun function-advices (function)
     "Return FUNCTION's advices."
@@ -4180,7 +4056,6 @@ Lisp function does not specify a special indentation."
               (revert-buffer nil t)))))))
   (define-key! help-mode-map  "r" #'remove-hook-at-point))
 #+end_src
-** Lua
 ** nxml-mode
 配合​~smartparen~​有一个小问题，无法正确匹配​“<”和“>”, 下面时是修改代码
 #+begin_src emacs-lisp
@@ -4205,11 +4080,19 @@ macos 中自动化的一门脚本语言
 ** sh
 *** org mode 中使用代码块
 #+begin_src emacs-lisp :tangle "yes" :noweb-ref none
-(after! (:and sh-script org-src)
-    ;; for org babel
-  (defvar  org-babel-default-header-args:shell
-    '((:results . "output")
-      (:tangle  . "no"))))
+(after! org
+  ;; for org babel：默认 :results output 且不 tangle
+  ;; NOTE 原先用 `defvar' 是空操作（ob-shell 已在加载时把它 defvar 成 nil）。
+  ;; 而 `org-babel-shell-initialize' 内部用 `defvar-1' 传播，对已绑定的
+  ;; `org-babel-default-header-args:bash' 等变量无效，必须逐个 `set-default'。
+  ;; 不挂在 `sh-script' 上：babel 里的 shell 块与是否打开过 .sh 文件无关。
+  (require 'ob-shell)
+  (let ((defaults '((:results . "output")
+                    (:tangle  . "no"))))
+    (set-default 'org-babel-default-header-args:shell defaults)
+    (dolist (name org-babel-shell-names)
+      (set-default (intern (concat "org-babel-default-header-args:" name))
+                   defaults))))
 #+end_src
 *** 补全
 #+begin_src emacs-lisp
@@ -4303,11 +4186,112 @@ macos 中自动化的一门脚本语言
 - typescript, javascript 使用 biome 进行格式化
 #+begin_src emacs-lisp :tangle (if (executable-find "biome") "yes" "no")
 (after! (:or typescript-mode typescript-ts-mode js)
+  ;; ARGS 省略时沿用 `apheleia-formatters' 中 biome 的内置定义，仅覆盖 :modes
   (set-formatter! 'biome
     :modes '(typescript-mode
              typescript-ts-mode
              js-ts-mode
              js-mode)))
+#+end_src
+** LSP
+*** lsp-bridge
+lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服务工具
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! lsp-bridge
+  :recipe (:host github :repo "manateelazycat/lsp-bridge"
+           :files ("*.el" "*.py" "core" "langserver" "resources" "multiserver")
+           :build (:not compile native-compile)))
+(package! acm
+  :recipe (:host github :repo "manateelazycat/lsp-bridge" :files ("acm/*" "acm/icons")
+           :build (:not compile native-compile)))
+#+end_src
+
+#+begin_src emacs-lisp
+(use-package! lsp-bridge
+  ;; :hook (doom-first-buffer-hook . enable-lsp-bridge-for-modes)
+  ;; :init (require 'acm) ;; Fix acm-silent is a void function error
+  :commands (my/lsp-use-bridge my/lsp-switch-backend)
+  :config
+  ;; (setq lsp-bridge-enable-log nil)
+  ;; (setq lsp-bridge-enable-diagnostics nil)
+  ;; (setq acm-enable-dabbrev nil)
+  (setq lsp-bridge-disable-backup nil)
+  (setq lsp-bridge-enable-auto-import t)
+  (setq lsp-bridge-completion-stop-commands
+        '(corfu-complete
+          corfu-insert
+          undo-tree-undo
+          undo-tree-redo
+          save-buffer
+          evil-normal-state))
+  (set-lookup-handlers! 'lsp-bridge-mode
+    :definition #'lsp-bridge-find-def
+    :references #'lsp-bridge-find-references
+    :documentation #'lsp-bridge-lookup-documentation
+    :implementations #'lsp-bridge-find-impl)
+  ;; Above setter will override elisp's definition handler
+  (set-lookup-handlers! '(emacs-lisp-mode lisp-interaction-mode helpful-mode)
+    :definition    #'+emacs-lisp-lookup-definition
+    :documentation #'+emacs-lisp-lookup-documentation)
+  ;; lsp-bridge-ref-mode 有自己的配置方法，使用 emacs
+  (after! evil (evil-set-initial-state 'lsp-bridge-ref-mode 'emacs))
+  ;; (defadvice! ++javascript-init-lsp-or-tide-maybe-h ()
+  ;;   :override #'+javascript-init-lsp-or-tide-maybe-h
+  ;;   nil)
+  (cl-pushnew '(lua-ts-mode . "sumneko") lsp-bridge-single-lang-server-mode-list :test #'equal)
+
+  (set-popup-rule! "^\\*lsp-bridge-ref\\*" :size 0.25 :vslot -4 :select t :quit t :ttl 0)
+
+  ;; HACK: 避免在为 org 文件中代码块上色时，激活 lsp-bridge-mode，导致卡顿
+  (after! org-src
+    (defadvice! my/org-src-font-lock-fontify-a (fn &rest args)
+      ""
+      :around #'org-src-font-lock-fontify-block
+      (let ((original-lsp-bridge-mode (symbol-function 'lsp-bridge-mode)))
+        (unwind-protect
+            (progn
+              (fset 'lsp-bridge-mode #'ignore)
+              (apply fn args))
+          (fset 'lsp-bridge-mode original-lsp-bridge-mode)))))
+  (defadvice! lsp-bridge--disable-a (&rest _)
+    :after #'lsp-bridge--disable
+    (cond ((modulep! :completion corfu)
+                     (corfu-mode +1))
+                    ((modulep! :completion company)
+                     (company-mode +1))))
+  (add-hook 'lsp-bridge-mode-hook
+            (lambda ()
+              (cond ((modulep! :completion corfu)
+                     (corfu-mode -1))
+                    ((modulep! :completion company)
+                     (company-mode -1))))))
+
+(use-package! acm
+  :defer t
+  :config
+  (setq acm-enable-quick-access t
+        acm-backend-yas-match-by-trigger-keyword t
+        acm-enable-tabnine nil
+        acm-enable-codeium nil)
+  (defun my/acm-toggle-tabnine ()
+    (interactive)
+    (setq acm-enable-tabnine (not acm-enable-tabnine))
+    (when (and acm-enable-tabnine (bound-and-true-p lsp-bridge-mode))
+      (lsp-bridge-restart-process))))
+#+end_src
+
+*** eglot 配置
+- 安装
+#+begin_src emacs-lisp :tangle "packages.el"
+(package! eglot-booster :recipe (:host github :repo "jdtsmith/eglot-booster"))
+#+end_src
+- 使用
+#+begin_src emacs-lisp
+(when (modulep! :tools lsp +eglot)
+  (after! eglot
+    (use-package! eglot-booster
+      :autoload eglot-booster-mode
+      :init (eglot-booster-mode +1))))
 #+end_src
 * Org Mode
 :properties:
@@ -4364,7 +4348,7 @@ Protesilaos 写了一篇 [[https://protesilaos.com/codelog/2021-01-26-git-diff-h
        org-special-ctrl-a/e t)
 
 (setq org-hugo-base-dir my-blog-dir)
-(setq o-hugo-auto-set-lastmod t)
+(setq org-hugo-auto-set-lastmod t)
 ;; 设置归档位置
 (setq org-archive-location "%s_archive::datetree/")
 
@@ -4483,7 +4467,8 @@ org link 快捷方法
 #+begin_src emacs-lisp
 (defun +org-export-remove-zero-width-space (text _backend _info)
   "Remove zero width spaces from TEXT."
-  (unless (org-export-derived-backend-p 'org)
+  (if (org-export-derived-backend-p 'org)
+      text
     (replace-regexp-in-string "\u200B" "" text)))
 
 (require 'ox-gfm nil t) ; org to gfm
@@ -4497,14 +4482,13 @@ org link 快捷方法
   :defer t
   :after (:any org markdown)
   :config
-  (toc-org-mode 1)
-  (add-hook! '(org-mode-hook markdown-mode-hook) #'toc-org-mode)
+  (add-hook! '(org-mode-hook markdown-mode-hook) (toc-org-mode 1)) ; 显式开启，避免 toggle 语义
   (define-key! org-mode-map "C-c C-i" #'toc-org-insert-toc)
   (define-key! markdown-mode-map "C-c M-t" #'toc-org-insert-toc))
 #+end_src
 =toc-org=​会清空带有​~TOC~​标签的 heading，并生成目录。
 ** 美化配置
-**** org 美化的基本配置
+*** org 美化的基本配置
 设置合适的标题大小和每一级的行高
 #+begin_src emacs-lisp
 (custom-set-faces! '(org-document-title :height 1.75 :weight bold)
@@ -4553,7 +4537,7 @@ org 自带的 todo,done,引用块美化
 #+begin_src emacs-lisp
 (setq org-startup-folded 'overview)
 #+end_src
-**** org-modern
+*** org-modern
 在 doom 配置 org 时加上 +pretty， ~org-modern~ 会自动安装
 使 =org-mode= buffer 尽可能漂亮是很重要的，Minad 的 =org-modern= 在这方面大有帮
 助。
@@ -4655,7 +4639,7 @@ org 自带的 todo,done,引用块美化
 (after! spell-fu
   (cl-pushnew 'org-modern-tag (alist-get 'org-mode +spell-excluded-faces-alist)))
 #+end_src
-**** 强调标记
+*** 强调标记
 虽然 ~org-hide-emphasis-markers~ 非常好，但有时它会使边界处的编辑变得更加繁琐。
 我们可以使用 =org-appear= 包在不牺牲视觉便利的情况下改善这种情况。
 
@@ -4673,10 +4657,10 @@ org 自带的 todo,done,引用块美化
   (setq org-appear-autokeywords t)
   (setq org-appear-inside-latex t))
 #+end_src
-**** 符号配置
+*** 符号配置
 用来更改于折叠项目的字符
 #+begin_src emacs-lisp
-(setopt org-elispsis " ▾ "
+(setopt org-ellipsis " ▾ "
        org-hide-leading-stars t
        org-priority-highest ?A
        org-priority-lowest ?E)
@@ -4689,7 +4673,6 @@ org 自带的 todo,done,引用块美化
   :hook (org-mode . org-fancy-priorities-mode)
   :hook (org-agenda-mode . org-fancy-priorities-mode)
   :config
-  (custom-set-variables '(org-lowest-priority ?E))
   (setopt org-fancy-priorities-list '("⚡" "↑" "↓" "☕" "❓")))
 #+end_src
 ligatures 配置,
@@ -4715,7 +4698,7 @@ ligatures 配置,
       :end           ":end:"
       :end ":END:")))
 #+end_src
-****** table
+**** table
 使用 valign 对齐 org-table
 #+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
 (package! valign :recipe (:host github :repo "casouri/valign"))
@@ -4730,7 +4713,7 @@ ligatures 配置,
   :config (setq valign-fancy-bar t))
 #+end_src
 
-**** iscroll-mode
+*** iscroll-mode
 更平滑的滚动图片
 #+begin_src emacs-lisp :tangle "packages.el" :noweb-ref none
 (package! iscroll)
@@ -4740,14 +4723,14 @@ ligatures 配置,
 #+end_src
 ** org-transclusion
 通过文件链接或 org-id 链接插入文件副本内容
-**** 基本操作
+*** 基本操作
 通过在链接前加入: ~#+transclude:~ 得到一个 transclude 链接。在链接后可以加上额外配置:
 + ~:only-contents~ 仅嵌入内容
 + ~:exclude-elements~ 排除某些元素
 + ~:src python~ 嵌入文件到代码块，也可以为代码块添加额外参数 ~:src python :rest ":session :results value"~
 + ~:lines 3-5~ transclude 链接的 3 到 5 行内容
 + ~:level 4~ 仅显示到第 4 级目录的内容
-**** 基本命令
+*** 基本命令
 - ~org-transclusion-mode~: 将自动应用translate 到当前buffer, 快捷按键，org-mode, ~<leader>nt~
 - ~org-transclusion-add-all~: 将所有 =#+transclude:= 链接转换为嵌入内容
 - ~org-transclusion-add~: 将当前的 =#+transclude:= 链接转换为嵌入内容，光标需要在 ~#+transclude:~ 上
@@ -4802,7 +4785,7 @@ ligatures 配置,
     (after! org-download
       ;; 如果 org-download-method 设为 'attach 的话，用下面这个就可以去掉标题里的 ATTACH 标签了
       (setq org-attach-auto-tag nil)
-      (setq org-download-display-inline-images 'postformae)
+      (setq org-download-display-inline-images 'postprocess)
       ;; 默认不显示图片
       (advice-remove #'org-download-insert-link #'+org--dragndrop-then-display-inline-images-a)
       )
@@ -4810,7 +4793,7 @@ ligatures 配置,
     "Crteate a time stamped unique-named file from the clipboard in the sub-directory
 (%filename.assets) as the org-buffer and insert a link to this file."
     (interactive (list
-                  (read-string (format "input image width, default is 800: ")
+                  (read-string "input image width, default is 800: "
                                nil nil "800")))
 
     (let* (;; 设置存放图片的位置为当前 org 同名的.assets 下
@@ -4821,12 +4804,14 @@ ligatures 配置,
            (relative-file-name (concat (file-name-base (buffer-name)) ".assets/" img-name)))
 
       (unless (file-exists-p foldername)
-        (mkdir foldername))
+        (make-directory foldername t))
       ;; 根据不同操作系统设置不同的命令行工具
       (cond (IS-LINUX
-             (shell-command (concat "xclip -selection clipboard -t image/png -o > " relative-file-name)))
+             (shell-command (concat "xclip -selection clipboard -t image/png -o > "
+                                    (shell-quote-argument relative-file-name))))
             (IS-MAC
-             (shell-command (concat "pngpaste " relative-file-name))))
+             (shell-command (concat "pngpaste "
+                                    (shell-quote-argument relative-file-name)))))
       ;; 给粘贴好的图片链接加上宽度属性，方便导出
       (insert (concat "\n#+DOWNLOADED: screenshot @ "
                       (format-time-string "%Y-%m-%d %a %H:%M:%S" (current-time))
@@ -4875,17 +4860,9 @@ ligatures 配置,
 :end:
 #+end_example
 ** TODO 从 Pandoc 导入
+（已废弃：包已安装但从未加载，见 ~tasks/01-config_org_bugfix_and_optimization.md~ 的 X8。）
 有时我不得不使用 Org-mode 文件，但幸运的是，Pandoc 提供了处理非 Org-mode 文件的
 方法。
-#+begin_src emacs-lisp :tangle packages.el :comments no :noweb-ref none
-(package! org-pandoc-import :recipe
-  (:host github :repo "tecosaur/org-pandoc-import" :files ("*.el" "filters" "preprocessors")))
-#+end_src
-
-#+begin_src emacs-lisp :tangle no :noweb-ref none
-(use-package! org-pandoc-import
-  :after org)
-#+end_src
 
 ** agenda
 org todo 相关配置
@@ -4929,7 +4906,7 @@ org todo 相关配置
 ;; 是否按步骤 refile
 (setq org-outline-path-complete-in-steps nil)
 ;; 允许创建新的标题行，但需要确认
-(setq org-refile-allow-creating-parent-nodes 'copnfirm)
+(setq org-refile-allow-creating-parent-nodes 'confirm)
 ;; 标签默认位置, 77 列右对齐
 ;; (setq org-tags-column -77)
 ;; 自动对齐
@@ -5048,7 +5025,7 @@ org-capture 模块设置
     (if (not (string-match-p "-[Mm]icrosoft" operating-system-release))
         path
       (save-match-data
-        (if (/= 0 (string-match "^\\([a-zA-Z]\\):\\(/.*\\)" path))
+        (if (not (string-match "^\\([a-zA-Z]\\):\\(/.*\\)" path))
             path
           (let ((volume (match-string-no-properties 1 path))
                 (abspath (match-string-no-properties 2 path)))
@@ -5090,6 +5067,8 @@ org-capture 模块设置
   ;; https://github.com/nnicandro/emacs-jupyter/issues/366
   ;; ==================================
   (defun display-ansi-colors ()
+    "将当前 buffer 中的 ANSI 转义序列渲染为实际颜色。
+挂在 `org-babel-after-execute-hook' 上，用于修正代码块输出的乱码。"
     (ansi-color-apply-on-region (point-min) (point-max)))
   (add-hook 'org-babel-after-execute-hook #'display-ansi-colors)
 
@@ -5119,7 +5098,7 @@ org-capture 模块设置
                    (setq ov (make-overlay (point) (point)))
                    (overlay-put ov 'before-string (format "%3s | " (number-to-string i)))
                    (add-to-list 'number-line-overlays ov))
-                 (next-line))))
+                 (forward-line 1))))
 
     ;; now read a char to clear them
     (read-key "Press a key to clear numbers.")
@@ -5129,15 +5108,12 @@ org-capture 模块设置
   ;; =================================================
   ;; 执行结果后，如果结果所在的文件夹不存在将自动创建
   ;; =================================================
-  (defun check-directory-exists-before-src-execution (orig-fun
-                                                      &optional arg
-                                                      info
-                                                      params)
-    (when (and (assq ':file (cadr (cdr (org-babel-get-src-block-info))))
+  (defun check-directory-exists-before-src-execution (&rest _)
+    (when (and (assq :file (cadr (cdr (org-babel-get-src-block-info))))
                (member (car (org-babel-get-src-block-info)) '("mermaid" "ditaa" "dot" "lilypond" "plantuml" "gnuplot" "d2")))
       (let ((foldername (file-name-directory (alist-get :file (nth 2 (org-babel-get-src-block-info))))))
-        (if (not (file-exists-p foldername))
-            (mkdir foldername)))))
+        (unless (file-exists-p foldername)
+          (make-directory foldername t)))))
   (advice-add 'org-babel-execute-src-block :before #'check-directory-exists-before-src-execution)
 
   ;; =================================================
@@ -5169,19 +5145,18 @@ org-capture 模块设置
             ;; (search-backward s nil t)
             (insert-attr-decls)))))
 
-  (defun insert-attr-decls-at-results (orig-fun
-                                       &optional arg
-                                       info
-                                       param)
+  (defun insert-attr-decls-at-results (&rest _)
     "insert extra image attributes after babel execution"
-    (interactive)
-    (progn
-      (when (member (car (org-babel-get-src-block-info)) '("mermaid" "ditaa" "dot" "lilypond" "plantuml" "gnuplot" "d2"))
-        (setq original-image-width-before-del (number-to-string (if-let* ((babel-width (alist-get :width (nth 2 (org-babel-get-src-block-info))))) babel-width (string-to-number original-image-width-before-del))))
-        (save-excursion
-          ;; `#+begin_results' for :wrap results, `#+RESULTS:' for non :wrap results
-          (insert-attr-decls-at "#+begin_results")))
-      (org-redisplay-inline-images)))
+    (when (member (car (org-babel-get-src-block-info)) '("mermaid" "ditaa" "dot" "lilypond" "plantuml" "gnuplot" "d2"))
+      (setq original-image-width-before-del
+            (number-to-string
+             (if-let* ((babel-width (alist-get :width (nth 2 (org-babel-get-src-block-info)))))
+                 (string-to-number (format "%s" babel-width))
+               (string-to-number original-image-width-before-del))))
+      (save-excursion
+        ;; `#+begin_results' for :wrap results, `#+RESULTS:' for non :wrap results
+        (insert-attr-decls-at "#+begin_results")))
+    (org-redisplay-inline-images))
   (advice-add 'org-babel-execute-src-block :after #'insert-attr-decls-at-results)
 
   ;; 再次执行时需要将旧的图片相关参数行删除，并从中头参数中获得宽度参数，参考
@@ -5190,20 +5165,20 @@ org-capture 模块设置
     "get information via last babel execution"
     (let ((location (org-babel-where-is-src-block-result))
           ;; 主要获取的是图示文字和宽度信息，下面这个正则就是为了捕获这两个信息
-          (attr-regexp "[:blank:]*#\\+\\(ATTR_ORG: :width \\([0-9]\\{3\\}\\)\\|CAPTION:\\(.*\\)\\)"))
+          (attr-regexp "[:blank:]*#\\+\\(ATTR_ORG: :width \\([0-9]+\\)\\|CAPTION:\\(.*\\)\\)"))
       (setq original-caption-before-del "") ; 重置为空
       (when location
         (save-excursion
           (goto-char location)
           (when (looking-at (concat org-babel-result-regexp ".*$"))
-            (next-line 2)               ; 因为有个 begin_result 的抽屉，所以往下 2 行
+            (forward-line 2)            ; 因为有个 begin_result 的抽屉，所以往下 2 行
             ;; 通过正则表达式来捕获需要的信息
             (while (looking-at attr-regexp)
               (when (match-string 2)
                 (setq original-image-width-before-del (match-string 2)))
               (when (match-string 3)
                 (setq original-caption-before-del (match-string 3)))
-              (next-line)               ; 因为设置了:wrap，所以这里不需要删除这一行
+              (forward-line 1)          ; 因为设置了:wrap，所以这里不需要删除这一行
               )
             )))))
   (advice-add 'org-babel-execute-src-block :before #'get-attributes-from-src-block-result))
