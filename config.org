@@ -2007,7 +2007,7 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
 nil 或 CHAT-BUFFER 已死亡时隐藏 segment。")
 
 (defun my-pi-echo-set-phase (chat-buf _input-buf _old-phase new-phase _reason)
-  "`pi-coding-agent-activity-phase-functions' 的回调（5 参数 abnormal hook）。
+  "`pilish-activity-phase-functions' 的回调（5 参数 abnormal hook）。
 记录最新非 idle 阶段；并直接调用 `mini-echo-update-overlays' 强制重绘，
 解决空 overlay 不刷新的冷启动问题（定时器 `mini-echo-update' 会跳过
 after-string 为空的 overlay）。"
@@ -2020,8 +2020,8 @@ after-string 为空的 overlay）。"
   (when (bound-and-true-p mini-echo-mode)
     (mini-echo-update-overlays)))
 
-(with-eval-after-load 'pi-coding-agent
-  (add-hook 'pi-coding-agent-activity-phase-functions #'my-pi-echo-set-phase))
+(with-eval-after-load 'pilish
+  (add-hook 'pilish-activity-phase-functions #'my-pi-echo-set-phase))
 
 (mini-echo-define-segment "pi"
   "Pi agent 活动状态（thinking/replying/running/compact）。"
@@ -2896,20 +2896,22 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
 (use-package! pilish
   :commands (my/ai-shell-command pilish)
   :custom
-  (pi-coding-agent-evil-integration t   ; Evil 集成开关（Doom 必开）
-   pi-coding-agent-evil-chat-state 'motion ; 聊天缓冲初始状态
-   pi-coding-agent-evil-input-state 'insert  ; 输入缓冲初始状态
-   pi-coding-agent-evil-disable-snipe t      ; 释放 f 给 fork，防 snipe 遮蔽
-   pi-coding-agent-evil-copy-raw-markdown t ; evil yank 保留原始 markdown
-   pi-coding-agent-thinking-display 'hidden           ; 完成思考折叠为 stub；流式思考仍可见
-   pi-coding-agent-input-window-height 0.25        ; 输入窗占 25% 高度
-   pi-coding-agent-input-window-display 'on-demand    ; 发送后隐藏输入窗；M-x pi-coding-agent-open-input 重开
-   pi-coding-agent-copy-raw-markdown t              ; 复制保留代码围栏/加粗（贴文档用）
-   pi-coding-agent-visit-file-other-window nil      ; 换窗格访问文件，和聊天并存
-   pi-coding-agent-input-markdown-highlighting t     ; 输入缓冲 markdown 高亮
-   pi-coding-agent-hot-tail-turn-count 4            ; 更多 turn 保持表格重排/工具折叠活性
-   pi-coding-agent-essential-grammar-action 'prompt) ; 缺文法静默安装，免打扰
+  (pilish-evil-integration t)              ; Evil 集成开关（Doom 必开）
+  (pilish-evil-chat-state 'motion)         ; 聊天缓冲初始状态
+  (pilish-evil-input-state 'insert)        ; 输入缓冲初始状态
+  (pilish-evil-disable-snipe t)            ; 释放 f 给 fork，防 snipe 遮蔽
+  (pilish-evil-copy-raw-markdown t)        ; evil yank 保留原始 markdown
+  (pilish-thinking-display 'hidden)       ; 完成思考折叠为 stub；流式思考仍可见
+  (pilish-input-window-height 0.25)       ; 输入窗占 25% 高度
+  (pilish-input-window-display 'on-demand) ; 发送后隐藏输入窗；M-x pilish-open-input 重开
+  (pilish-copy-raw-markdown t)             ; 复制保留代码围栏/加粗（贴文档用）
+  (pilish-visit-file-other-window nil)     ; 换窗格访问文件，和聊天并存
+  (pilish-input-markdown-highlighting t)   ; 输入缓冲 markdown 高亮
+  (pilish-hot-tail-turn-count 4)           ; 更多 turn 保持表格重排/工具折叠活性
+  (pilish-essential-grammar-action 'auto) ; 缺文法静默安装，免打扰
   :config
+  ;; 官方推荐的短别名：M-x pi 启动/聚焦当前项目会话
+  (defalias 'pi 'pilish)
   ;; simple ai code shell command
 (defun my/ai-shell-command (prompt)
   "Execute ai command asynchronously and display the output."
