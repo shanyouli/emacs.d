@@ -3833,7 +3833,6 @@ Emacs 可以显示 ANSI 颜色代码。然而，在 Emacs 28 之前，如果不�
     "or" '(ielm :which-key "Repl"))
   :config
   (add-hook! emacs-lisp-mode
-             ;; (lsp-bridge-mode +1)
              (when *my-treesit-use-elisp-p (treesit-parser-create 'elisp)))
 
   ;; HACK: Flymake for private-config
