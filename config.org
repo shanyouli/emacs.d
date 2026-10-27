@@ -427,9 +427,10 @@ emacsclient -e "(initframe-open-client-frame)"
     (setq my-theme-computed-ime-cursor (if (< dist my-ime-face-near-same-color-threshold)
                                            my-ime-active-color
                                          my-ime-active-fallback-color))
-    ;; DEBUG
-    ;; (message "Cursor Cache Updated: Default [%s], IME [%s]" my-theme-original-cursor
-    ;;          my-theme-computed-ime-cursor)
+    ;; 光标配色缓存刷新（autoload 文件在 config.el 之前加载，故需 fboundp 守卫）
+    (when (fboundp 'my-log)
+      (my-log 'debug "config: cursor 缓存刷新 default=%s ime=%s dist=%s"
+              my-theme-original-cursor my-theme-computed-ime-cursor dist))
     ))
 ;;;###autoload
 (defun my-apply-cursor-style (&optional active)
@@ -437,6 +438,8 @@ emacsclient -e "(initframe-open-client-frame)"
 ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默认光标色彩。"
   (unless my-theme-computed-ime-cursor (my-refresh-cursor-color-cache))
   (let ((final-color (if active my-theme-computed-ime-cursor my-theme-original-cursor)))
+    (when (fboundp 'my-log)
+      (my-log 'debug "config: 应用光标样式 active=%S color=%s" active final-color))
     (if (and  (bound-and-true-p evil-local-mode)
               (and (boundp 'evil-state) (not (eq evil-state 'emacs))))
           (progn
@@ -446,6 +449,7 @@ ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默�
             (evil-refresh-cursor))
        ;; --- 非 Evil 路径 (原生 Emacs 或 Evil-Emacs-State) ---
         (set-cursor-color final-color))))
+(when (fboundp 'my-log) (my-log 'info "config: 根据输入法的状态配置 cursor"))
 #+end_src
 - 使用代码
 #+begin_src emacs-lisp :tangle "no"
@@ -477,6 +481,7 @@ ACTIVE 为 非-nil 时应用激活输入法后的颜色，反之使用主题默�
 :END:
 #+begin_src emacs-lisp :tangle "autoload/init-common.el" :noweb no-export :comments no :noweb-ref nil :noweb-prefix no
 ;;; autoload/init-common.el -*- lexical-binding: t; -*-
+(when (fboundp 'my-log) (my-log 'info "config: 未分类"))
 <<init-common>>
 #+end_src
 - 获取 GUI 窗口数量
@@ -649,6 +654,8 @@ path the new root of the generated path."
   "安全切换：不可用或启动失败时保持原后端，并给出原因。"
   (let* ((current (my/lsp--current-backend))
          (avail   (my/lsp--backend-available target)))
+    (my-log 'debug "config: LSP 切换请求 target=%S current=%S available=%S"
+            target current (car avail))
     (cond
      ((eq current target)
       (message "当前已是 %s，不做更改" target))
@@ -661,6 +668,7 @@ path the new root of the generated path."
             (my/lsp--start-backend target)
             (message "已切换到 %s" target))
         (error
+         (my-log 'error "config: LSP 切换到 %S 失败: %s" target (error-message-string err))
          ;; 启动失败则回滚
          (ignore-errors
            (my/lsp--stop-all-backends)
@@ -683,6 +691,7 @@ path the new root of the generated path."
                           '("default" "lsp-bridge" "eglot" "lsp-mode")
                           nil t nil nil "default")))
          (target (if (eq choice 'default) my/lsp-default-backend choice)))
+    (my-log 'debug "config: LSP 交互切换 choice=%S target=%S" choice target)
     (if (and (eq choice 'lsp-mode) (eq my/lsp-default-backend 'lsp-mode))
         (message "lsp-mode 与默认后端一致，不做更改")
       (my/lsp--switch-backend target))))
@@ -855,19 +864,71 @@ The file contains all autoloads from:
 (package! elog :recipe (:host github :repo "Kinneyzhang/elog" :depth 1))
 #+end_src
 #+begin_src emacs-lisp
+(defvar my-log-level 'info
+  "my-logger 最低日志级别，排查配置问题时可临时设为 `debug' 或 `trace'。")
+
 (defvar my-logger nil
   "全局 elog logger 实例，由下方 `use-package! elog' 初始化。")
 #+end_src
 #+begin_src emacs-lisp
 (use-package! elog
   :autoload elog-logger
-  :init (setq my-logger (elog-logger :name "doomrc" :level 'info)))
+  :init (setq my-logger (elog-logger :name "doomrc" :level my-log-level)))
+#+end_src
+#+begin_src emacs-lisp
+(defvar my-log-file (expand-file-name "elog.log" doom-data-dir)
+  "文件日志输出路径，由 `my-log-enable-file' 启用后写入。")
+
+(defmacro my-log (level format-string &rest args)
+  "向 `my-logger' 记录一条 LEVEL 级别日志。
+
+LEVEL 可写作符号 `info' 或 `'info'，取值 `trace' `debug' `info'
+`warning' `error' `fatal' 之一；FORMAT-STRING 与 ARGS 同 `format'。
+
+级别未启用时 FORMAT-STRING 与 ARGS **一律不求值**（由 `elog-level-p'
+预检），故可安全地在 DEBUG 日志里放昂贵表达式。
+elog 缺失或异常时静默降级，绝不因日志问题中断配置加载。"
+  (let* ((lvl (if (and (consp level) (eq (car level) 'quote))
+                  (cadr level)
+                level))
+         (fn (intern (format "elog-%s" lvl))))
+    `(when (and (boundp 'my-logger) my-logger (fboundp 'elog-level-p)
+                (elog-level-p my-logger ',lvl))
+       (condition-case err
+           (,fn my-logger ,format-string ,@args)
+         (error (message "my-log 降级: %S" err))))))
+
+(defun my-log-enable-file ()
+  "启用 elog 文件持久化，日志追加写入 `my-log-file'。"
+  (interactive)
+  (if (and my-logger (fboundp 'elog-set-file))
+      (progn
+        (setq my-logger (elog-set-file my-logger my-log-file))
+        (setq my-logger (elog-set-handlers my-logger '(buffer file)))
+        (message "elog 文件日志已启用: %s" my-log-file))
+    (message "my-logger 尚未初始化")))
+
+(defun my-log-disable-file ()
+  "关闭 elog 文件持久化，仅保留 *elog* buffer 输出。"
+  (interactive)
+  (if (and my-logger (fboundp 'elog-set-handlers))
+      (progn
+        (setq my-logger (elog-set-handlers my-logger '(buffer)))
+        (message "elog 文件日志已关闭"))
+    (message "my-logger 尚未初始化")))
+
+(defun my-log-view ()
+  "打开 *elog* 日志缓冲区。"
+  (interactive)
+  (if (and my-logger (fboundp 'elog-log-view))
+      (elog-log-view my-logger)
+    (message "elog 尚未加载")))
 #+end_src
 ** base 选项配置
 配置个人基础信息, 且配置 gpgkey
 #+begin_src emacs-lisp
 ;;; If you use NIXOS yourself to generate the configuration, you may need to load it.
-(elog-info my-logger "开始配置 base 选项信息......")
+(my-log info "开始配置 base 选项信息......")
 (load! "config.init.el" doom-user-dir 'no-error)
 (load! "private.el" doom-user-dir 'no-error)
 
@@ -945,6 +1006,7 @@ The file contains all autoloads from:
     (jump-to-register 8)
     (set-register 8 tmp))
   (message "Have back to remember position"))
+(when (fboundp 'my-log) (my-log 'info "config: 记录当前光标位置"))
 #+end_src
 
 *** 判断当前 frame 是否支持 child-frame
@@ -958,6 +1020,7 @@ The file contains all autoloads from:
        (or (display-graphic-p)
            (featurep 'tty-child-frames))
        (eq (frame-parameter (selected-frame) 'minibuffer) 't)))
+(when (fboundp 'my-log) (my-log 'info "config: 判断当前 frame 是否支持 child-frame"))
 #+end_src
 *** 大文件确认
 - buffer-size > 100000 即为大文件
@@ -968,6 +1031,7 @@ The file contains all autoloads from:
   (or (> (buffer-size) 100000)
       (and (fboundp 'buffer-line-statistics)
            (> (car (buffer-line-statistics)) 10000))))
+(when (fboundp 'my-log) (my-log 'info "config: 大文件确认"))
 #+end_src
 *** 内容评分
 #+begin_src emacs-lisp :tangle "autoload/init-common.el"
@@ -983,6 +1047,7 @@ NUM is clamped into the 1-5 range."
       (message "Rating %d is out of range, clamped to %d" num rating))
     (dotimes (_ rating) (insert "★"))
     (dotimes (_ hollow-stars) (insert "☆"))))
+(when (fboundp 'my-log) (my-log 'info "config: 内容评分"))
 #+end_src
 *** 一些有用的交互函数
 - 重新 revert 当期 buffer
@@ -1042,6 +1107,7 @@ NUM is clamped into the 1-5 range."
           (kill-new filename)
           (message "Copied '%s'" filename))
       (warn "Current buffer is not attached to a file!"))))
+(when (fboundp 'my-log) (my-log 'info "config: 一些有用的交互函数"))
 #+end_src
 *** 自动对齐
 自动对齐等号的方法, 代码来源:[[https://github.com/manateelazycat/smart-align/blob/master/smart-align.el#L99][smart-align/smart-align.el]],相关讨论 [[https://emacs-china.org/t/topic/13464][[求助]如何使文字向中间或中间列对齐呢]]
@@ -1061,6 +1127,7 @@ NUM is clamped into the 1-5 range."
              (up-list)
              (point))))
       (align-regexp align-start align-end "\\(\\s-*\\)\\(=\\|:\\)" 1 1))))
+(when (fboundp 'my-log) (my-log 'info "config: 自动对齐"))
 #+end_src
 
 *** 函数定义跳转
@@ -1086,6 +1153,7 @@ lsp-bridge-find-def 和 dumb-jump 的封装
         ((require 'dumb-jump nil t)
          (dumb-jump-back))
         (t (message "Please install dumb-jump package"))))
+(when (fboundp 'my-log) (my-log 'info "config: 函数定义跳转"))
 
 #+end_src
 *** 简单的 indent 函数
@@ -1102,6 +1170,7 @@ lsp-bridge-find-def 和 dumb-jump 的封装
           (message "Indent selected region."))
       (indent-region (point-min) (point-max))
       (message "Indent buffer."))))
+(when (fboundp 'my-log) (my-log 'info "config: 简单的 indent 函数"))
 
 #+end_src
 *** 自动打开文件夹
@@ -1113,6 +1182,7 @@ lsp-bridge-find-def 和 dumb-jump 的封装
     (message "Warning: not found %S, Will create it." project)
     (make-directory project t))
   (doom-project-find-file project))
+(when (fboundp 'my-log) (my-log 'info "config: 自动打开文件夹"))
 #+end_src
 
 *** create fontset
@@ -1121,6 +1191,9 @@ lsp-bridge-find-def 和 dumb-jump 的封装
 (defmacro my-create-fontset-m (name ascii-font han-font &rest font-list)
   "Create fontset named NAME with given ASCII-FONT and HAN-FONT."
   `(let ((registry (concat "fontset-variable " ,name)))
+     (when (fboundp 'my-log)
+       (my-log 'debug "config: 创建 fontset %s (ascii=%s han=%s)"
+               ,name ,ascii-font ,han-font))
      (create-fontset-from-fontset-spec
       (font-xlfd-name
        (font-spec :family ,ascii-font :registry registry)))
@@ -1132,6 +1205,7 @@ lsp-bridge-find-def 和 dumb-jump 的封装
                 (lambda (alist)
                   `(set-fontset-font registry (car-safe ,alist) (car-safe (cdr-safe ,alist))))
                 font-list)))))
+(when (fboundp 'my-log) (my-log 'info "config: create fontset"))
 #+end_src
 
 *** 已归档：结合 org-roam 的动态 agenda file
@@ -1202,6 +1276,7 @@ tasks."
 #+end_src
 ** 设置一些常用的默认值
 #+begin_src emacs-lisp
+(my-log 'info "config: 设置一些常用的默认值")
 (setq-default delete-by-moving-to-trash t ; 文件删除到回收站
               window-combination-resize t ; 从其它窗口获取新窗口大小
               x-stretch-cursor t) ; 光标拉伸到字形宽度
@@ -1353,6 +1428,7 @@ tasks."
 #+end_src
 ** 日历配置
 #+begin_src emacs-lisp
+(my-log 'info "config: 日历配置")
 (use-package! calendar
   :hook (calendar-today-visible . calendar-mark-today)
   :config
@@ -1384,6 +1460,7 @@ tasks."
 #+end_src
 时间解析增加中文拼音
 #+begin_src emacs-lisp
+(my-log 'info "config: 中文日历增强")
 (use-package! parse-time
   :defer t
   :config
@@ -1476,6 +1553,7 @@ tasks."
 
 *** 杂项
 #+begin_src emacs-lisp
+(my-log 'info "config: 杂项")
 (after! projectile
   (defalias 'doom-project-ignored-p 'my-project-ignored-p))
 #+end_src
@@ -1536,14 +1614,14 @@ tasks."
   ;; 从剩余参数列表中弹出下一个值
   (let ((arg (downcase (pop command-line-args-left))))
     (cond ((string= arg "emacsclient")
-           (elog-info my-logger "Set title prefix: EmacsClient")
+           (my-log info "Set title prefix: EmacsClient")
            (set-frame-parameter nil 'my-client t))
           ((string= arg "doomemacs")
-           (elog-info my-logger "Set title prefix: DoomEmacs")
+           (my-log info "Set title prefix: DoomEmacs")
            (set-frame-parameter nil 'my-doom t))
           (t
            (set-frame-parameter nil 'my-doom t)
-           (elog-info my-logger
+           (my-log info
              "set title prefix only support: emacsclient or doomemacs")))))
 
 (add-to-list 'command-switch-alist '("--my-title" . +my-title-set-fn))
@@ -1568,8 +1646,8 @@ tasks."
                 ("scratch" (initframe-init-default-frame frame))
                 ("org-protocol" (initframe-init-default-frame frame 0.618 0.618)))
               (unless (frame-parameter frame 'my-client)
-                (elog-info my-logger (format "my-client %S" (frame-parameter frame 'my-client)))
-                (elog-info my-logger (format "frame-name %S" frame-name))
+                (my-log info "after-make-frame my-client %S" (frame-parameter frame 'my-client))
+                (my-log info "after-make-frame frame-name %S" frame-name)
                 (if (member frame-name '("DoomEmacs" "Emacs" "emacs" "doomemacs"))
                     (set-frame-parameter frame 'my-doom t)
                   (when (and (frame-parameter frame 'client)
@@ -1605,6 +1683,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 2. [[https://github.com/subframe7536/maple-font][maple-font]] 中的 maple-mono-cn 字体, 字体太宽了，我不喜欢。
 
 #+begin_src emacs-lisp
+(my-log 'info "config: 字体配置")
 (setq doom-font (font-spec :family "Pragma Sevka SC" :size 13))
 (unless (doom-font-exists-p doom-font)
   (my-init-font))
@@ -1612,6 +1691,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 *** nerd-font
 使用​~Sysmbola Nerd Font Mono~​显示 icon 图标字体
 #+begin_src emacs-lisp
+(my-log 'info "config: nerd-font")
 (use-package! nerd-icons
   :autoload (nerd-icons-mdicon nerd-icons-codicon)
   :init
@@ -1636,6 +1716,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 (package! base16-theme :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 主题的基本配置")
 (setq doom-theme nil) ;; 使用 autodark 自动切换主题
 (setq modus-themes-italic-constructs t
       modus-themes-bold-constructs t
@@ -1703,6 +1784,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 #+end_src
 *** [[https://github.com/redguardtoo/emacs.d/blob/182b37a488f3e091b0f5754f79e92421b1be6482/lisp/init-theme.el#L81][自动随机切换主题]]
 #+begin_src emacs-lisp
+(my-log 'info "config: 自动随机切换主题")
 (setq my-light-themes '(doom-solarized-light
                         doom-gruvbox-light
                         doom-one-light
@@ -1761,6 +1843,8 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 
 (defun my--load-theme (theme)
   "Load theme."
+  (my-log 'debug "config: 加载主题 %S (vertico=%S custom-theme=%S)"
+          theme (modulep! :completion vertico) (and theme (custom-theme-p theme)))
   (if (modulep! :completion vertico)
       (consult-theme theme)
     (unless (eq theme (car custom-enabled-themes))
@@ -1773,6 +1857,8 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
   "Pickup random color theme from THEMES."
   (let* ((ctheme (or (car custom-enabled-themes) doom-theme))
          (theme (my--random-theme-f themes ctheme)))
+    (my-log 'debug "config: 随机主题从 %d 个候选中选中 %S（原 %S）"
+            (length themes) theme ctheme)
     (my--load-theme theme)
     (message "Color theme [%s] loaded." theme)))
 
@@ -1787,6 +1873,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 #+end_src
 *** 转换主题时，自动切换某些 face
 #+begin_src emacs-lisp
+(my-log 'info "config: 转换主题时，自动切换某些 face")
 (add-hook!
  'doom-load-theme-hook
  :depth -100
@@ -1916,6 +2003,7 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
 ;;   1. 运行时——无论 GUI 还是 TUI、无论是 theme hook 还是其它路径触发加载；
 ;;   2. 编译期——batch 下 byte-compile config.el 时也要展开该宏（此时
 ;;      display-graphic-p 为 nil，放进条件分支或 transient hook 里都救不了）。
+(my-log 'info "config: mini-echo")
 (require 'eieio)
 
 (use-package mini-echo
@@ -2061,6 +2149,7 @@ after-string 为空的 overlay）。"
     ;; idle / teardown / reset：仅当空闲的是被跟踪的会话时才清除
     (when (eq chat-buf (car my-pi-echo-phase))
       (setq my-pi-echo-phase nil)))
+  (my-log 'debug "config: pi 阶段 %S -> %S (buf=%S)" _old-phase new-phase chat-buf)
   (when (bound-and-true-p mini-echo-mode)
     (mini-echo-update-overlays)))
 
@@ -2134,6 +2223,7 @@ after-string 为空的 overlay）。"
 #+begin_src emacs-lisp
 ;; awesome-tray 时代的 focus-change advice 已随 awesome-tray 弃用而移除，
 ;; doom-modeline-mode 自身的启停路径会正确增删 doom-modeline-focus-change。
+(my-log 'info "config: doom-line")
 (after! doom-modeline
   (custom-set-variables '(doom-modeline-buffer-file-name-style 'relative-to-project)
                         '(doom-modeline-major-mode-icon t)
@@ -2141,6 +2231,7 @@ after-string 为空的 overlay）。"
 #+end_src
 ** tab-bar
 #+begin_src emacs-lisp
+(my-log 'info "config: tab-bar")
 (use-package! tsort-tab
   :hook (doom-init-ui . tsort-tab-mode)
   :config
@@ -2163,11 +2254,13 @@ after-string 为空的 overlay）。"
 #+end_src
 ** 默认 ~scratch~ buffer 不显示信息
 #+begin_src emacs-lisp
+(my-log 'info "config: 默认 scratch buffer 不显示信息")
 (setq-default initial-scratch-message nil)
 #+end_src
 ** eros
 emacs 使用 C-x C-e 执行代码时，内联效果
 #+begin_src emacs-lisp
+(my-log 'info "config: eros")
 (setopt eros-eval-result-prefix "==>") ; default =>
 #+end_src
 ** rainbow-mode
@@ -2178,6 +2271,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 #+end_src
 只在 prog-mode  中开启, 参考: [[https://github.com/seagle0128/.emacs.d/blob/master/lisp/init-highlight.el][.emacs.d/lisp/init-highlight.el at master · seagle0128/.emacs.d]]
 #+begin_src emacs-lisp
+(my-log 'info "config: rainbow-mode")
 (use-package! colorful-mode
   :hook (prog-mode text-mode)
   :config
@@ -2194,6 +2288,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 #+end_src
 #+begin_src emacs-lisp
 ;; Highlight symbols
+(my-log 'info "config: 高亮关键字")
 (use-package! symbol-overlay
   :diminish
   :custom-face
@@ -2254,6 +2349,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 (package! olivetti :recipe (:host github :repo "rnkn/olivetti"))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: olivetti")
 (use-package! olivetti
   :commands (olivetti-mode olivetti-set-width)
   :autoload (+olivetti-mode-with-file)
@@ -2274,6 +2370,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 (package! visual-fill-column)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 换行")
 (use-package! visual-fill-column
   :init
   ;; (setq-hook! 'text-mode-hook fill-column 90)
@@ -2292,6 +2389,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 不运用第三方包，仅运用自己编写的库和 doom 基本包
 - 在 Unicode 与 英文之间自动插入中文
 #+begin_src emacs-lisp
+(my-log 'info "config: 基本")
 (add-hook! doom-first-buffer #'global-my-auto-space-mode)
 (add-hook! insert-translated-name-active
   (when (bound-and-true-p global-my-auto-space-mode)
@@ -2315,6 +2413,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
            :files ("*.el" "*.py") :build (:not compile native-compile)))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 在 Unicode 与英文之间自动插入中文")
 (use-package! wraplish
   :commands (wraplish-mode)
   :init
@@ -2330,6 +2429,7 @@ emacs 使用 C-x C-e 执行代码时，内联效果
 (package! auto-sudoedit)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 自动使用 root 编辑文件")
 (use-package! auto-sudoedit
   :hook (doom-first-file . auto-sudoedit-mode)
   :config
@@ -2363,6 +2463,7 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 (package! emt :recipe (:host github :repo "roife/emt" :files ("*.el" )) :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 中文结巴分词")
 (use-package! emt
   :commands (emt-mode)
   ;; :hook (doom-first-file . emt-mode)
@@ -2380,6 +2481,7 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 (package! advance-words-count :recipe (:host github :repo "LdBeth/advance-words-count.el" :files ("*.el")))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: 统计字数")
 (use-package! advance-words-count :commands (advance-words-count))
 #+end_src
 
@@ -2387,12 +2489,14 @@ emt 最初仅支持 macos 但经过扩展支持全部平台，jieba 全平台支
 emacs 中模拟 vim 按键风格的神器
 - 变量 my-evil-temp-status-is-edit-p, 用来临时缓存当前 buffer 是否为编辑模式
 #+begin_src emacs-lisp
+(my-log 'info "config: evil")
 (defvar my-evil-temp-status-is-edit-p nil "Whether the temporary record is currently in edit mode")
 #+end_src
 
 *** evil-escape
 Use JK as a shortcut button for <ESC>
 #+begin_src emacs-lisp
+(my-log 'info "config: evil-escape")
 (setq evil-escape-delay 0.2)
 #+end_src
 
@@ -2403,6 +2507,7 @@ Use JK as a shortcut button for <ESC>
 (package! puni :recipe (:host github :repo "AmaiKinono/puni") :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: Puni")
 (defadvice! +my-global-smartparens-mode-a ()
   :override #'smartparens-global-mode nil)
 
@@ -2588,6 +2693,7 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 [[https://emacs-china.org/t/separedit-el-docstring/11196/7][separedit.el: 在单独
 的缓冲区编辑注释、docstring 或其中的代码块]]
 #+begin_src emacs-lisp
+(my-log 'info "config: separedit")
 (use-package! separedit
   :init
   (my/leader ";" '(separedit :wk "comment"))
@@ -2602,6 +2708,7 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 (package! inhibit-mouse)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: disable mouse")
 (use-package! inhibit-mouse
   :hook (doom-first-buffer-hook . inhibit-mouse-mode)
   :custom
@@ -2619,6 +2726,7 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 ** 输入法切换与光标配色
 基本 toggle-input-method
 #+begin_src emacs-lisp
+(my-log 'info "config: 输入法切换与光标配色")
 (map! "C-\\" #'+toggle-input-method)
 #+end_src
 - 根据输入法是否启用设置不同的光标配色
@@ -2658,6 +2766,7 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
 (package! ace-pinyin)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: avy")
 (use-package! ace-pinyin
   :after avy
   :init (setq ace-pinyin-use-avy t)
@@ -2685,6 +2794,7 @@ evil-find-char-pinyin 配置
 #+end_src
 evil-pinyin
 #+begin_src emacs-lisp
+(my-log 'info "config: evil-pinyin")
 (use-package! evil-pinyin
   :when (modulep! :editor evil +everywhere)
   :after evil
@@ -2697,6 +2807,7 @@ evil-pinyin
 参考:
 1. [[https://emacs-china.org/t/consult-advice-lambda/23130/5][consult 构建正则的函数不再在外部接收参数后，如何使用 advice 处理其在内部 lambda 接收的参数]]
 #+begin_src emacs-lisp
+(my-log 'info "config: 搜索模块 pinyin 搜索")
 (cond ((modulep! :completion vertico)
        (defadvice! +my--consult-py-regexp-compiler-a (input type ignore-case)
          "Compile the INPUT string to a list of regular expressions.
@@ -2767,6 +2878,7 @@ matches case insensitively."
 (package! rimel :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: rimel")
 (use-package! rimel
   :defer t
   :init
@@ -2775,6 +2887,7 @@ matches case insensitively."
     :before #'toggle-input-method
     (when (and (not (featurep 'rimel))
                (string= "rimel" default-input-method))
+      (my-log 'debug "config: 首次加载 rimel 输入法")
       (require 'rimel nil t))
     (advice-remove 'toggle-input-method #'my-toggle-input-method-a))
 
@@ -2805,6 +2918,7 @@ matches case insensitively."
 (package! dirvish :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: Dired")
 (after! dired
   (use-package! dired-async
     :commands (dired-async-do-rename
@@ -2863,6 +2977,7 @@ matches case insensitively."
 (package! easy-hugo)
 #+end_src
 #+begin_src emacs-lisp :tangle (if (executable-find "hugo") "yes" "no") :noweb-ref none
+(my-log 'info "config: easy-hugo")
 (use-package! easy-hugo
   :init (map! :leader (:desc "easy-hugo" "oh" #'easy-hugo))
   :custom
@@ -2883,12 +2998,14 @@ matches case insensitively."
 (package! color-rg :recipe (:host github :repo "manateelazycat/color-rg" :files ("*.el") :build (:not compile native-compile)))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: color-rg")
 (use-package! color-rg
   :defer t
   :init (setq color-rg-mac-load-path-from-shell nil))
 #+end_src
 ** Vertico
 #+begin_src emacs-lisp
+(my-log 'info "config: Vertico")
 (when (modulep! :completion vertico)
   (after! vertico
     ;; BUG: see@https://github.com/doomemacs/doomemacs/issues/8770
@@ -2901,6 +3018,7 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
 - [[https://github.com/minad/consult/wiki#consult-ripgrep-or-line-counsel-grep-or-swiper-equivalent][consult-wiki]]
 - [[https://github.com/minad/consult/issues/407#issuecomment-1868143867][consult-ripgrep-single-file]]
 #+begin_src emacs-lisp
+(my-log 'info "config: 大文件搜索")
 (use-package! consult
   :when (modulep! :completion vertico)
   :commands (my/consult-ripgrep-current-file)
@@ -3027,6 +3145,7 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
           (goto-char (point-min)))
         (display-buffer buffer)
         (message "AI command finished.")))))))
+(my-log 'info "config: pi")
 #+end_src
 * 工具
 ** psearch
@@ -3037,6 +3156,7 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
 ** term 工具
 + term 常用按键
 #+begin_src emacs-lisp
+(my-log 'info "config: term 工具")
 (map! :leader
   (:prefix "o"
    (:when (fboundp 'eat)
@@ -3054,6 +3174,7 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
 (package! ghostel :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: ghostel")
 (use-package! ghostel
   :defer t
   :functions ghostel-send-key
@@ -3089,7 +3210,7 @@ Like normal Emacs `C-k'. kill to end of line and put content in kill-ring."
   :hook ((eshell-load . eat-eshell-mode)
          (eshell-load . eat-eshell-visual-command-mode))
   :config
-  (elog-info my-logger "starting eat some configure.")
+  (my-log info "starting eat some configure.")
   ;; (after! evil (evil-set-initial-state 'eat-mode 'emacs))
   (set-popup-rules! '(("^\\*eat" :size 0.25 :vslot -4 :select t :quit nil :ttl 0)
                       ("^\\*my:\\(?:v?term\\|e?shell\\|eat\\)-popup"  ; editing buffers (interaction required)
@@ -3149,6 +3270,7 @@ If prefix ARG is non-nil, cd into `default-directory' instead of project root."
 (package! aweshell :recipe (:type git :host github :repo "manateelazycat/aweshell"))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: Eshell")
 (use-package! aweshell
   :init
   (setq aweshell-use-exec-path-from-shell nil)
@@ -3172,6 +3294,7 @@ CLOSED: [2023-05-24 Wed 12:24]
 (package! calibredb)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: Ebook 管理工具")
 (use-package! calibredb
   :defer t
   :config
@@ -3294,6 +3417,7 @@ nov
     * openmoji-v13-0
 
 #+begin_src emacs-lisp
+(my-log 'info "config: Emojify")
 (setq emojify-emoji-set "twemoji-v2")
 #+end_src
 OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能会显示为 emoji。
@@ -3327,6 +3451,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 (package! noflet :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: noflet")
 (use-package! noflet
   :autoload noflet
   :init
@@ -3342,6 +3467,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 (package! dwim-shell-command :recipe (:host github :repo "xenodium/dwim-shell-command"))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: dwim-shell-command")
 (use-package! dwim-shell-command
   :autoload dwim-shell-command-on-marked-files
   :commands (dwim-shell-command
@@ -3421,6 +3547,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
            :build (:not compile native-compile)))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: insert-translated-name")
 (use-package! insert-translated-name
   :commands (insert-translated-name-insert-with-line
              insert-translated-name-insert-with-underline
@@ -3470,6 +3597,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 (package! immersive-translate)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: immersive-translate")
 (setopt immersive-translate-backend 'trans)
 #+end_src
 *** fanyi
@@ -3479,6 +3607,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 (package! fanyi)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: fanyi")
 (use-package! fanyi
   :commands (fanyi-dwim fanyi-dwim2 fanyi-from-history)
   :custom (fanyi-providers '(fanyi-haici-provider fanyi-youdao-thesaurus-provider fanyi-etymon-provider fanyi-longman-provider)))
@@ -3496,6 +3625,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 #+end_src
 使用配置
 #+begin_src emacs-lisp
+(my-log 'info "config: go-translate")
 (use-package! gt
   :commands (gt-do-translate-prompt gt-do-sdcv gt-do-text-utility)
   :init
@@ -3589,6 +3719,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 #+end_src
 ** pass
 #+begin_src emacs-lisp
+(my-log 'info "config: pass")
 (when (modulep! :tools pass)
   (setopt password-store-executable "gopass"))
 #+end_src
@@ -3601,6 +3732,7 @@ OOTB 的 emoji 模块！麻烦的一点是设置的有些默认字符，可能�
 
 ;; Music Player Daemon
 ;; Built-in mpc client
+(my-log 'info "config: mpd")
 (use-package! mpc
   :init
   (defun restart-mpd ()
@@ -3732,6 +3864,7 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
 #+end_src
 *** empv
 #+begin_src emacs-lisp
+(my-log 'info "config: empv")
 (use-package! empv
   :defer t
   :custom
@@ -3759,6 +3892,7 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
 (package! atomic-chrome)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: atomic-chrome")
 (use-package! atomic-chrome
   :hook (emacs-startup . atomic-chrome-start-server)
   :init (setq atomic-chrome-buffer-frame-width 88
@@ -3777,6 +3911,7 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
 #+end_src
 #+begin_src emacs-lisp
 ;; 使用 denote 进行笔记记录
+(my-log 'info "config: denote")
 (use-package! denote
   :hook (dired-mode . denote-dired-mode)
   :init
@@ -3801,11 +3936,13 @@ webkit, PDFKit, Quick look PreviewView
 (package! appine :recipe (:repo "chaoswork/appine" :host github :depth 1))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: appine")
 (use-package! appine
   :commands (appine-open-web-split appine-open-pdf-split))
 #+end_src
 * 窗口管理
 #+begin_src emacs-lisp
+(my-log 'info "config: 窗口管理")
 (after! ace-window
   (set-face-attribute
    'aw-leading-char-face nil
@@ -3845,6 +3982,7 @@ pip install grip
 #+end_src
 - 配置
 #+begin_src emacs-lisp
+(my-log 'info "config: grip")
 (use-package! grip-mode
   :defer t
   :init
@@ -3862,6 +4000,7 @@ pip install grip
 `display-line-numbers-mode'。
 
 #+begin_src emacs-lisp
+(my-log 'info "config: 无行号边距")
 (remove-hook 'text-mode-hook #'display-line-numbers-mode)
 #+end_src
 
@@ -3869,6 +4008,7 @@ pip install grip
 Emacs 可以显示 ANSI 颜色代码。然而，在 Emacs 28 之前，如果不修改缓冲区是不可能做到这
 一点的，所以让我们以此为基础设置这个块。
 #+begin_src emacs-lisp
+(my-log 'info "config: ANSI 色彩")
 (after! text-mode
   (when (>= emacs-major-version 28)
     (add-hook! 'text-mode-hook
@@ -3890,6 +4030,7 @@ Emacs 可以显示 ANSI 颜色代码。然而，在 Emacs 28 之前，如果不�
 使用编写​~emacs-lisp~​体验更好
 #+header: :var *my-treesit-use-elisp-p=(and (fboundp 'treesit-language-available-p) (treesit-language-available-p 'elisp))
 #+begin_src emacs-lisp :noweb no-export :tangle yes :noweb-prefix no :noweb-ref nil
+(my-log 'info "config: emacs-lisp")
 (use-package! elisp-mode
   :init
   (my/leader "oe" '(ielm :which-key "Elisp Repl")
@@ -3905,6 +4046,7 @@ Emacs 可以显示 ANSI 颜色代码。然而，在 Emacs 28 之前，如果不�
   "A Flymake backend for elisp byte compilation.
 Spawn an Emacs process that byte-compiles a file representing the
 current buffer state and calls REPORT-FN when done."
+  (my-log 'debug "config: flymake 编译 %s" (buffer-name))
   (when elisp-flymake--byte-compile-process
     (when (process-live-p elisp-flymake--byte-compile-process)
       (kill-process elisp-flymake--byte-compile-process)))
@@ -3980,6 +4122,7 @@ current buffer state and calls REPORT-FN when done."
 #+begin_src emacs-lisp
 ;; (use-package! highlight-defined
 ;;   :hook ((emacs-lisp-mode . inferior-emacs-lisp-mode) . highlight-defined-mode))
+(my-log 'info "config: highlight-defined")
 (use-package! highlight-defined
   :hook ((emacs-lisp-mode inferior-emacs-lisp-mode) . highlight-defined-mode))
 #+end_src
@@ -3990,6 +4133,7 @@ current buffer state and calls REPORT-FN when done."
 #+end_src
 这是[[http://xahlee.info/talk_show/xah_talk_show_2023-01-01.html][xahlee]]对该包的评价
 #+begin_src emacs-lisp
+(my-log 'info "config: Elisp-autofmt")
  (use-package! elisp-autofmt
    ;; :disabled t
    :commands (elisp-autofmt-mode elisp-autofmt-buffer)
@@ -3999,6 +4143,7 @@ current buffer state and calls REPORT-FN when done."
 *** indent
 一个 emacs 对齐配置 [[https://github.com/seagle0128/.emacs.d/blob/c00760005b150eeba491c64f370580136c0bfbba/lisp/init-elisp.el#L56][seagle0128]]
 #+begin_src emacs-lisp
+(my-log 'info "config: indent")
 (with-no-warnings
  ;; Align indent keywords
  ;; @see https://emacs.stackexchange.com/questions/10230/how-to-indent-keywords-aligned
@@ -4084,6 +4229,7 @@ Lisp function does not specify a special indentation."
 *** help-mode
 对​=help-mode=​的一些优化配置
 #+begin_src emacs-lisp
+(my-log 'info "config: help-mode")
 (with-no-warnings
 
   ;; Add remove buttons for advices
@@ -4169,6 +4315,7 @@ Lisp function does not specify a special indentation."
 ** nxml-mode
 配合​~smartparen~​有一个小问题，无法正确匹配​“<”和“>”, 下面时是修改代码
 #+begin_src emacs-lisp
+(my-log 'info "config: nxml-mode")
 (use-package! nxml-mode
   :config
   (when (modulep! :config default +smartparens)
@@ -4181,6 +4328,7 @@ macos 中自动化的一门脚本语言
 (package! applescript-mode)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: applescript")
 (use-package! applescript-mode
   :when IS-MAC
   :defer t
@@ -4190,6 +4338,7 @@ macos 中自动化的一门脚本语言
 ** sh
 *** org mode 中使用代码块
 #+begin_src emacs-lisp :tangle "yes" :noweb-ref none
+(my-log 'info "config: org mode 中使用代码块")
 (after! org
   ;; for org babel：默认 :results output 且不 tangle
   ;; NOTE 原先用 `defvar' 是空操作（ob-shell 已在加载时把它 defvar 成 nil）。
@@ -4206,6 +4355,7 @@ macos 中自动化的一门脚本语言
 #+end_src
 *** 补全
 #+begin_src emacs-lisp
+(my-log 'info "config: 补全")
 (after! sh-script
   (add-hook! sh-mode :depth 100
              ;; (message (format "%S" (bound-and-true-p org-src--from-org-mode)))
@@ -4217,6 +4367,7 @@ macos 中自动化的一门脚本语言
 (package! nushell-mode :recipe (:host github :repo "mrkkrp/nushell-mode") :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp  :noweb-ref none
+(my-log 'info "config: nushell")
 (defun +nushell-common-config (mode)
   (set-repl-handler! mode #'+nushell/open-repl)
   (when (modulep! :tools lsp)
@@ -4251,6 +4402,7 @@ macos 中自动化的一门脚本语言
 (package! ass-mode :recipe (:host github :repo "disbeliever/ass-mode"))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: ass-mode")
 (use-package! ass-mode
   :mode (("\\.ass\\'" . ass-mode)))
 #+end_src
@@ -4262,6 +4414,7 @@ macos 中自动化的一门脚本语言
 (package! justl :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: just-mode")
 (use-package! just-mode
   :mode (("/[Jj]ustfile\\'" . just-mode)))
 #+end_src
@@ -4279,6 +4432,7 @@ macos 中自动化的一门脚本语言
 (package! markdown-ts-appear)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: markdown-ts-appear")
 (use-package! markdown-ts-appear
   :when (modulep! :lang markdown +tree-sitter)
   :hook ((markdown-mode . markdown-ts-appear-mode)
@@ -4294,6 +4448,7 @@ macos 中自动化的一门脚本语言
 一些使用 doom 自带配置的，某些修改
 - fennel 使用 fnlfmt 工具进行格式化
 #+begin_src emacs-lisp :tangle (if (executable-find "fnlfmt") "yes" "no")
+(my-log 'info "config: other")
 (use-package! fennel-mode
   :defer t
   :config
@@ -4328,6 +4483,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
 #+end_src
 
 #+begin_src emacs-lisp
+(my-log 'info "config: lsp-bridge")
 (use-package! lsp-bridge
   ;; :hook (doom-first-buffer-hook . enable-lsp-bridge-for-modes)
   ;; :init (require 'acm) ;; Fix acm-silent is a void function error
@@ -4408,6 +4564,7 @@ lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服�
 #+end_src
 - 使用
 #+begin_src emacs-lisp
+(my-log 'info "config: eglot 配置")
 (when (modulep! :tools lsp +eglot)
   (after! eglot
     (use-package! eglot-booster
@@ -4442,6 +4599,7 @@ Org Mode 无疑是 Emacs 的杀手级应用，其扩展能力以及 Emacs 的契
 #+end_src
 #+begin_src emacs-lisp :noweb no-export :tangle yes :noweb-prefix no :noweb-ref nil
 (setq org-agenda-files (list my-org-agenda-file))
+(my-log 'debug "config: agenda files = %S" org-agenda-files)
 (after! org
   <<org-conf>>)
 #+end_src
@@ -4461,6 +4619,7 @@ Protesilaos 写了一篇 [[https://protesilaos.com/codelog/2021-01-26-git-diff-h
 #+end_example
 ** 基本配置
 #+begin_src emacs-lisp
+(my-log 'info "config: 基本配置")
 (setopt org-use-property-inheritance t         ; it's convenient to have properties inherited
        ;; org-export-in-background t             ; run export processes in external emacs process
        org-catch-invisible-edits 'smart       ; try not to accidently do weird stuff in invisible regions
@@ -4588,6 +4747,7 @@ org link 快捷方法
 ;;       :leader
 ;;       :desc "zero-width-space" "SPC" (cmd! (insert "\u200B")))
 ;; (define-key! org-mode-map "S-SPC" (cmd! (insert "\u200B")))
+(my-log 'info "config: 零宽空格")
 #+end_src
 我不希望零宽字符被导出
 #+begin_src emacs-lisp
@@ -4604,6 +4764,7 @@ org link 快捷方法
 ** 生成目录
 需求不大，但有需要时
 #+begin_src emacs-lisp :noweb-ref none :tangle yes
+(my-log 'info "config: 生成目录")
 (use-package! toc-org
   :defer t
   :after (:any org markdown)
@@ -4617,6 +4778,7 @@ org link 快捷方法
 *** org 美化的基本配置
 设置合适的标题大小和每一级的行高
 #+begin_src emacs-lisp
+(my-log 'info "config: org 美化的基本配置")
 (custom-set-faces! '(org-document-title :height 1.75 :weight bold)
   '(org-level-1 :height 1.25 :weight bold)
   '(org-level-2 :height 1.2 :weight bold)
@@ -4674,6 +4836,7 @@ org 自带的 todo,done,引用块美化
 (package! org-modern-indent :recipe (:host github :repo "jdtsmith/org-modern-indent" :depth 1))
 #+end_src
 #+begin_src emacs-lisp :tangle yes :noweb-ref none
+(my-log 'info "config: org-modern")
 (use-package! org-modern-indent
   :defer t
   :init
@@ -4781,6 +4944,7 @@ org 自带的 todo,done,引用块美化
 #+end_src
 
 #+begin_src emacs-lisp  :noweb-ref none :tangle "yes"
+(my-log 'info "config: 强调标记")
 (use-package! org-appear
   :hook (org-mode . org-appear-mode)
   :config
@@ -4803,6 +4967,7 @@ org 自带的 todo,done,引用块美化
   =(when org-modern-priority …)=；Doom 的 =contrib/pretty.el:12= 已把它挂到
   =org-agenda-finalize-hook=）。因此不再需要 =org-fancy-priorities=，已删除。
 #+begin_src emacs-lisp
+(my-log 'info "config: 符号配置")
 (setopt org-hide-leading-stars t   ; Doom 默认已为 t（lang/org/config.el:115），显式无害
        org-priority-highest ?A     ; 优先级范围属数据语义（A–E），不是显示符号，保留
        org-priority-lowest ?E)
@@ -4838,6 +5003,7 @@ Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖
 (package! iscroll)
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: iscroll-mode")
 (add-hook! org-mode #'iscroll-mode)
 #+end_src
 ** org-transclusion
@@ -4900,6 +5066,7 @@ Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖
   + [[https://remacs.cc/posts/%E9%9D%A2%E5%90%91%E4%BA%A7%E5%93%81%E7%BB%8F%E7%90%86%E7%9A%84emacs%E6%95%99%E7%A8%8B18.-org-mode%E5%86%99%E6%96%87%E6%A1%A3%E7%9A%84%E4%B8%80%E4%BA%9B%E5%B0%8F%E6%8A%80%E5%B7%A7/][面向产品经理的 Emacs 教程： 18. Org mode 写文档的一些小技巧 | Randolph 的博客]]
   + [[https://emacs-china.org/t/org-download/1672/6][Org-download 不错 - Org-mode - Emacs China]]
 #+begin_src emacs-lisp
+(my-log 'info "config: org 图片处理")
 (if (modulep! :lang org +dragndrop)
     (after! org-download
       ;; 如果 org-download-method 设为 'attach 的话，用下面这个就可以去掉标题里的 ATTACH 标签了
@@ -4993,6 +5160,7 @@ Doom 置为 =nil=（=lang/org/config.el:1097=，注释写明「让所有可选�
 ;; 把 NEXT(x) 插进 Doom 第一个 TODO 序列的分流符 "|" 之前（TODO/PROJ/… 之后），
 ;; 而不是新开一个 sequence——新序列必须重复写 DONE，会让 org-done-keywords
 ;; 和 org-todo-keywords-1 出现重复项。x 键未被 Doom 占用（n 已给 NO(n)）。
+(my-log 'info "config: agenda")
 (let* ((seq (car org-todo-keywords))
        (pos (cl-position "|" seq :test #'equal)))
   (when (and pos (not (cl-find "NEXT(x)" seq :test #'equal)))
@@ -5084,8 +5252,10 @@ org-capture 模块设置
 #+end_src
 #+begin_src emacs-lisp :noweb-ref none :tangle yes
 
+(my-log 'info "config: org-capture")
 (defadvice! +my-org-capture-init-default-h ()
   :after #'+org-init-capture-defaults-h
+  (my-log 'debug "config: 初始化 org-capture 默认模板")
   (setq org-capture-templates
         (doct
          `(;; --- 1. TODOS (动态日期树) ---
@@ -5156,6 +5326,7 @@ org-capture 模块设置
 ** org-protocol
 配置 org-protocol
 #+begin_src emacs-lisp
+(my-log 'info "config: org-protocol")
 (use-package org-protocol
   :config
   (add-to-list 'org-protocol-protocol-alist
@@ -5177,6 +5348,7 @@ org-capture 模块设置
            (f (plist-get parsed :path))
            (anchor (plist-get parsed :anchor))
            (anchor-re (and anchor (concat "\\(-\\|\\*\\) " (regexp-quote anchor)))))
+      (my-log 'debug "config: org-protocol find-file path=%S anchor=%S" f anchor)
       (find-file (org-protocol-find-file-fix-wsl-path f))
       (raise-frame)
       (select-frame-set-input-focus (selected-frame))
@@ -5189,6 +5361,7 @@ org-capture 模块设置
 ** org-src
 设置代码块的默认参数
 #+begin_src emacs-lisp
+(my-log 'info "config: org-src")
 (use-package! org-src
   :init
   (setq org-babel-default-header-args
@@ -5332,6 +5505,7 @@ org-capture 模块设置
 (package! corg :recipe (:host github :repo "isamert/corg.el"))
 #+end_src
 #+begin_src emacs-lisp
+(my-log 'info "config: header 补全")
 (use-package corg
   :hook (org-mode . corg-setup))
 #+end_src
@@ -5341,6 +5515,7 @@ media note
 (package! org-media-note :recipe (:host github :repo "yuchen-lea/org-media-note"))
 #+end_src
 #+begin_src emacs-lisp :tangle "yes" :noweb-ref none
+(my-log 'info "config: org-media-note")
 (use-package! org-media-note
   :hook (org-mode .  org-media-note-mode)
   :bind (
@@ -5362,6 +5537,7 @@ media note
 #+end_src
 配置技巧
 #+begin_src emacs-lisp :tangle yes :noweb-ref none
+(my-log 'info "config: org-super-links")
 (map! [remap org-store-link] #'org-super-links-store-link)
 #+end_src
 

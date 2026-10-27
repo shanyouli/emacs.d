@@ -11,6 +11,21 @@ emacs --batch --eval "(progn (require 'org) (setq org-confirm-babel-evaluate nil
 ~/.emacs.d/bin/doom install
 #+end_src
 
+* 日志（elog）
+配置加载时会按章节向 =*elog*= buffer 写入 ~config: <章节名>~ 的 INFO 记录，
+便于定位是哪一段配置引发问题。
+
+- 查看：~M-x my-log-view~（或直接 ~C-x b *elog*~）
+- 调低级别看细节：~(setq my-log-level 'debug)~ 后重启 Emacs；
+  DEBUG 记录覆盖主题切换、LSP 后端切换、光标配色缓存、fontset 创建、
+  agenda/capture/protocol 等高风险点
+- 持久化到文件（默认关闭）：~M-x my-log-enable-file~，写入
+  =$DOOMDATA/elog.log=；~M-x my-log-disable-file~ 关闭
+- 调用一律用 ~(my-log 'info "...")~ 而非直接 ~elog-info~：
+  elog 缺失或异常时会静默降级，不会中断 config.el 加载
+- ~my-log~ 是宏，~info~ 与 ~'info~ 两种写法等价；级别未启用时
+  其参数**完全不会被求值**，所以 DEBUG 日志里可以放任意昂贵表达式而不影响启动
+
 * TODO 待办 [5/6]
 ** DONE 参考[[https://github.com/GinShio/doom-private][GinShio doom 配置]] 重写 config.org
 CLOSED: [2023-06-11 Sun 17:13]
