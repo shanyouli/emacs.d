@@ -1975,6 +1975,53 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
  ;; 图标不能经 mini-echo-segment--print 输出：它会用 propertize 把 face
  ;; 覆盖到整串，nerd-icons 自带的彩色 face 会丢，故有图标时直接返回图标串
  ;; （string-trim 内部用 substring，文本属性保留）。
+ ;; 注意：不能直接用 `nerd-icons-icon-for-mode' 判断有无图标。它内部是
+ ;;   (or (cl-some ... modes) (assq 'fundamental-mode nerd-icons-mode-icon-alist))
+ ;; 即找不到映射时静默回退到 fundamental-mode 的 nf-custom-emacs 图标，
+ ;; 于是 rg-mode / profiler-report-mode / completion-list-mode 这类未收录的
+ ;; major-mode 全都顶着一个 Emacs 图腾，文本兜底分支变成死代码。
+ ;; 故先自行核对 `nerd-icons-mode-icon-alist'：只有第一命中项是"专属"模式时才
+ ;; 取图标。
+ ;; 为什么还要排除一批泛化父模式：`special-mode' / `fundamental-mode' 自身的条目
+ ;; 是同一个 Emacs 图腾 nf-custom-emacs（仅颜色不同），`text-mode' 是文件图标，
+ ;; `conf-mode' 是齿轮。若允许父模式继承，所有派生自它们、且自身未收录的模式
+ ;; （occur-mode、tabulated-list-mode、completion-list-mode……）依旧顶着一个
+ ;; Emacs 图腾——这正是要修的症状，故这些泛化父模式一律不作为图标来源。
+ (defvar my-mini-echo-generic-mode-parents
+   '(fundamental-mode special-mode prog-mode text-mode conf-mode)
+   "过于泛化、不作为子模式图标来源的父模式。")
+
+ (defun my-mini-echo--icon-for-mode (mode)
+   "Return MODE 的 nerd 图标；无专属映射时返回 nil。
+MODE 自身或非泛化父模式（如 magit-section-mode）有显式条目时才算有图标。"
+   (when (require 'nerd-icons nil t)
+     (let* ((parents (if (fboundp 'derived-mode-all-parents)
+                         (derived-mode-all-parents mode)
+                       (let (acc m)
+                         (while m (push m acc) (setq m (get m 'derived-mode-parent)))
+                         acc)))
+            ;; 与 `nerd-icons-icon-for-mode' 一致：只认第一命中项
+            (hit (seq-some (lambda (p) (and (assq p nerd-icons-mode-icon-alist) p))
+                           parents)))
+       (when (and hit (not (memq hit my-mini-echo-generic-mode-parents)))
+         (ignore-errors
+           (nerd-icons-icon-for-mode mode :height 0.9 :v-adjust -0.1))))))
+
+ (defun my-mini-echo-major-mode-describe ()
+   "诊断 echo 区 major-mode 段的图标判定；在显示异常的 buffer 里 M-x 调用。"
+   (interactive)
+   (require 'nerd-icons nil t)
+   (let* ((parents (if (fboundp 'derived-mode-all-parents)
+                       (derived-mode-all-parents major-mode)
+                     (list major-mode)))
+          (hit (seq-some (lambda (p) (and (assq p nerd-icons-mode-icon-alist) p))
+                         parents))
+          (icon (my-mini-echo--icon-for-mode major-mode)))
+     (message "major-mode=%s\nmode-name=%S\n父链=%S\n图标命中=%S（泛化=%S）\n最终输出=%S"
+              major-mode mode-name parents hit
+              my-mini-echo-generic-mode-parents
+              (if icon (string-trim icon) (mini-echo-segment--extract mode-name)))))
+
  (mini-echo-define-segment "major-mode"
    "Return major mode icon, or mode-name when no nerd icon exists."
    :fetch
@@ -1983,14 +2030,11 @@ TUI 下 doom-modeline 独立启停，不联动 mini-echo。awesome-tray 已弃�
                    (pcase major-mode
                        ('dired-mode "Dired")
                        (_ (mini-echo-segment--extract mode-name)))))
-            (icon (ignore-errors
-                    (and (fboundp 'nerd-icons-icon-for-mode)
-                         (nerd-icons-icon-for-mode major-mode
-                                                   :height 0.9 :v-adjust -0.1)))))
+            (icon (my-mini-echo--icon-for-mode major-mode)))
        (if (and (stringp icon) (not (string-empty-p icon)))
            ;; 有图标：只显示图标，不拼 mode-name
            (string-trim icon)
-         ;; nerd-icons 未加载/该 major-mode 无映射时退回纯文本 mode-name
+         ;; nerd-icons 未加载/该 major-mode 无图标映射时退回纯文本 mode-name
          (mini-echo-segment--print name 'mini-echo-major-mode)))))
  ;;; Pi agent 活动状态 segment（放在 use-package mini-echo 的 :config 里，
 ;;; 或整体包一层 (with-eval-after-load 'mini-echo ...)）
@@ -2569,7 +2613,6 @@ separedit.el: 在单独的缓冲区编辑注释、docstring 或其中的代码�
   (inhibit-mouse-adjust-show-help-function t))
 #+end_src
 
-
 * 中文输入与编辑
 中文输入法（rimel）与拼音搜索增强，以及输入法状态相关的光标配色。
 
@@ -2754,7 +2797,6 @@ matches case insensitively."
   (push '(?\C-` . "C-<grave>") rimel-keymap))
 #+end_src
 
-
 * 文件管理
 文件浏览器（Dired）与站点内容维护。
 
@@ -2895,6 +2937,14 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
 #+begin_src emacs-lisp
 (use-package! pilish
   :commands (my/ai-shell-command pilish)
+  :init
+  ;; 全局入口：`SPC o i' 启动/切回当前项目的 pi 会话。
+  ;; leader 的 "o" 前缀已用于各类“打开/切换工具窗”（eat / aweshell 等）。
+  ;; 必须在 :init 里绑：`pilish' 带 ;;;###autoload，提前绑键即可触发自动加载；
+  ;; 放到 :config 里则要等包首次加载后才有这组键，反而失去“全局触发”的意义。
+  (map! :leader
+        (:prefix "o"
+         :desc "Pi agent" "i" #'pilish))
   :custom
   (pilish-evil-integration t)              ; Evil 集成开关（Doom 必开）
   (pilish-evil-chat-state 'motion)         ; 聊天缓冲初始状态
@@ -2912,6 +2962,18 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
   :config
   ;; 官方推荐的短别名：M-x pi 启动/聚焦当前项目会话
   (defalias 'pi 'pilish)
+  ;; `pilish-input-window-display' 设为 on-demand 后，每次发送完输入窗会自动隐藏，
+  ;; 需靠 `pilish-open-input' 重开。该命令只在 pi chat buffer 里有意义，故只绑到
+  ;; `pilish-chat-mode-map'：
+  ;;   - `C-c C-i'：跟随上游 C-c C-* 命令家族，任意 evil state 均可用；
+  ;;   - `SPC m i'（localleader）：motion state 下的 Doom 快捷。
+  ;; 注：上游 evil 已把 motion state 的 `i'/`a' 绑到 `pilish-evil-insert-input'，
+  ;; 这里不抢 `i'，只用带前缀的键。
+  (map! :map pilish-chat-mode-map
+        :desc "Open pi input" "C-c C-i" #'pilish-open-input)
+  (map! :map pilish-chat-mode-map
+        :localleader
+        :desc "Open pi input" "i" #'pilish-open-input)
   ;; simple ai code shell command
 (defun my/ai-shell-command (prompt)
   "Execute ai command asynchronously and display the output."
