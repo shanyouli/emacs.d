@@ -2943,7 +2943,7 @@ matches case insensitively."
 
 (after! dirvish
   (setq dirvish-use-mode-line nil
-        ;; dirvish-use-header-line nil
+        dirvish-use-header-line t ; 显式开启面包屑 header line
         dirvish-cache-dir (concat doom-cache-dir "dirvish/")
         dirvish-hide-details nil)
   (set-popup-rule! "^ ?\\*Dirvish.*" :ignore t)
@@ -2969,6 +2969,15 @@ matches case insensitively."
   ;;   (push 'vc-state dirvish-attributes))
   ;; (when (featurep 'diredfl)
   ;;   (add-hook 'dirvish-directory-view-mode-hook #'diredfl-mode))
+  ;; 兜底：未被 dirvish 接管的 dired buffer（find-dired/locate 等直接调
+  ;; `dired-mode' 绕过 `dired-noselect'）也显示同款面包屑 header line
+  (add-hook! 'dired-mode-hook :append
+    (defun my-dired-dirvish-header-fallback-h ()
+      "为未被 dirvish 接管的 dired buffer 补上 dirvish 风格的 header line。"
+      (unless (dirvish-prop :dv) ; dirvish 已接管的 buffer 交给它自己管理
+        (require 'dirvish-widgets)
+        (setq-local header-line-format
+                    (dirvish--mode-line-composer '(path) nil t)))))
   )
 #+end_src
 
