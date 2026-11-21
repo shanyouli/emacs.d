@@ -19,3 +19,4 @@ filycheck_*.el
 /autoload/tsort-tab.el
 /.agent-shell/
 /.agents/
+/tasks/
