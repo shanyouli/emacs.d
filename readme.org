@@ -26,6 +26,40 @@ emacs --batch --eval "(progn (require 'org) (setq org-confirm-babel-evaluate nil
 - ~my-log~ 是宏，~info~ 与 ~'info~ 两种写法等价；级别未启用时
   其参数**完全不会被求值**，所以 DEBUG 日志里可以放任意昂贵表达式而不影响启动
 
+* Maple 独立 fontset
+在需要启用的图形 frame 中求值以下表达式，无需预先定义或更改 ~doom-font~。GUI 由使用场景保证，函数不额外检测。三个入口均为普通 Lisp 函数，不是 ~M-x~ 命令：
+
+#+begin_src emacs-lisp
+(my/maple-fontset-apply (font-spec :family "Maple Mono NFM CN" :size 13))
+;; 取消当前 frame 的应用，恢复启用前的字体和 fontset。
+(my/maple-fontset-restore)
+#+end_src
+
+~(my/maple-fontset-create)~ 仅创建或复用命名 fontset 并返回名称，不改变任何 frame，也不读取 ~doom-font~。
+create 和 apply 均接受可选的 ASCII 基底字体参数（font-spec、字体对象或字体名称字符串）；省略时使用 Maple，字号和样式交由 Emacs 选择。
+apply 通过当前 frame 的 ~font~ 参数绑定它；不修改 ~fontset-default~、其它 frame 或 ~doom-font~。
+非 Latin 字符只按已验证的 cmap 精确区间指定 Maple；没有收录的字符不新增映射，继续继承当前全局默认 fontset 的 fallback。
+不做运行时逐字符扫描，同一字号和样式复用同一个 fontset。
+
+restore 会切回启用前保存的 fontset，而不是把全局字体规则重置为出厂默认。
+重复 apply 不覆盖原始恢复点；如果期间 Doom 或用户更换了当前 frame 的字体／fontset，restore 保留较新的设置，并清除旧恢复点。
+再 apply 时会以新的当前设置建立恢复点。取消后命名 fontset 仍保留在会话中，但不再影响未引用它的文本。
+只绑定当前 frame，不安装自动 hook；Doom 重新初始化字体后如需应用，再次调用 apply。
+本机后端的 ~set-frame-font~ 会生成自动 fontset，因此不要以此替代函数中的命名绑定。
+
+首次使用前运行当前安装的 Doom CLI 的 ~doom sync~ 更新 autoload，或在现有 Doom 会话中加载 ~autoload/initfont.el~；手工模块无需 tangle。
+若在当前会话执行过旧版 ~my/maple-cjk-font-enable~，旧版对全局默认映射的修改不在新恢复函数的管理范围内，建议先重启再使用。
+已有复杂组合字形的显示缓存可能需要重新显示或重启后刷新；显式指定其它 fontset 的 face 不属于本 frame 默认绑定的覆盖范围。
+
+字体测试使用独立图形 Emacs，需本机安装 Maple 和 Hiragino Sans GB，
+并可通过 ~DOOM_EMACSDIR~ 指定 Doom 根目录（默认 =~/.config/emacs/=）：
+
+#+begin_src bash
+emacs -Q -l "$PWD/tests/test-initfont.el" --eval '(let ((stats (ert-run-tests-batch "^maple-font-"))) (kill-emacs (if (zerop (ert-stats-completed-unexpected stats)) 0 1)))'
+#+end_src
+
+覆盖表来自本机 Maple Mono NFM CN Version 8.003 cmap，共 40,785 个非 Latin 码点合并为 233 段；只有这些范围会被 Maple 显式映射。Hangul Jamo 和 Hangul Syllables（U+AC00–U+D7A3）不在 cmap 中，原字体映射保持不变。升级 Maple 字体后需重新生成区间表。
+
 * TODO 待办 [5/6]
 ** DONE 参考[[https://github.com/GinShio/doom-private][GinShio doom 配置]] 重写 config.org
 CLOSED: [2023-06-11 Sun 17:13]

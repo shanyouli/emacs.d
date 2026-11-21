@@ -2,9 +2,10 @@
 (defadvice! my/use-default-font-a (&rest _)
   "Set `doom-font'!"
   :before #'doom-init-fonts-h
-  (cl-loop for font in '("PragmataPro Liga" "Cascadia Code" "Fantasque Sans Mono")
-           when (doom-font-exists-p font)
-           return (setq doom-font (font-spec :family font :size 13)))
+  (unless (and doom-font (doom-font-exists-p doom-font))
+    (cl-loop for font in '("PragmataPro Liga" "Cascadia Code" "Fantasque Sans Mono")
+             when (doom-font-exists-p font)
+             return (setq doom-font (font-spec :family font :size 13))))
   (unless doom-font
     (cl-loop for font in '("JetBrains Mono" "Fira Code" "Source Code Pro" "Menlo" "monospace")
              when (doom-font-exists-p font)
@@ -69,6 +70,3 @@
   (add-hook! 'doom-init-ui-hook :append
     (defun my-ligatures-init-h ()
       (add-hook 'after-change-major-mode-hook #'my-ligatures-init-buffer-h))))
-
-;;;###autoload
-(defun my-init-font () "init my chinese and english font")
