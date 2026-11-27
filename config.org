@@ -1684,9 +1684,13 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 
 #+begin_src emacs-lisp
 (my-log 'info "config: 字体配置")
-(setq doom-font (font-spec :family "Pragma Sevka NF CN" :size 13))
-;; (setq doom-font (font-spec :family "Maple Mono NFM CN" :size 13))
-(unless (doom-font-exists-p doom-font) (my-init-font))
+(cond ((doom-font-exists-p "Maple Mono NF CN")
+       (setq doom-font (font-spec :family "Maple Mono NF CN" :size 13))
+       ;; (add-hook 'after-setting-font-hook #'maple-font-init-h)
+       )
+      ((doom-font-exists-p "Pragma Sevka NF CN")
+       (setq doom-font (font-spec :family "Pragma Sevka NF CN" :size 13)))
+      (t (my-init-font)))
 #+end_src
 *** nerd-font
 使用​~Sysmbola Nerd Font Mono~​显示 icon 图标字体
