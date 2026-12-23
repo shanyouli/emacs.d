@@ -206,7 +206,7 @@ lookup              ; navigate your code and its documentation
 magit             ; a git porcelain for Emacs
 ;;make              ; run make tasks from Emacs
 pass              ; password manager for nerds
-pdf               ; pdf enhancements
+;; pdf               ; pdf enhancements
 ;;prodigy           ; FIXME managing external services & code builders
 ;;rgb               ; creating color strings
 ;;taskrunner        ; taskrunner for all your projects
@@ -1685,9 +1685,7 @@ Doom exposes five (optional) variables or controlling fonts in Doom.
 #+begin_src emacs-lisp
 (my-log 'info "config: 字体配置")
 (cond ((doom-font-exists-p "Maple Mono NF CN")
-       (setq doom-font (font-spec :family "Maple Mono NF CN" :size 13))
-       ;; (add-hook 'after-setting-font-hook #'maple-font-init-h)
-       )
+       (setq doom-font (font-spec :family "Maple Mono NF CN" :size 13)))
       ((doom-font-exists-p "Pragma Sevka NF CN")
        (setq doom-font (font-spec :family "Pragma Sevka NF CN" :size 13)))
       (t (my-init-font)))
@@ -3400,16 +3398,13 @@ nov
   (shr-image-animate nil)               ; 不显示 gif
   )
 #+end_src
-**** pdf tools
-在 emacs 中查看 pdf 的工具
+**** emacs-reader
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! pdf-tools :built-in 'prefer)
-(package! saveplace-pdf-view :built-in 'prefer)
+(package! emureader :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
-(after! pdf-tools
-  (setq-default pdf-view-display-size 'fit-width)
-  (add-hook! 'pdf-view-mode-hook #'pdf-view-midnight-minor-mode))
+(use-package! emureader
+  :commands (emureader-open-doc))
 #+end_src
 ** Emojify
 #+begin_comment

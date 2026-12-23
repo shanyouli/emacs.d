@@ -20,3 +20,4 @@ filycheck_*.el
 /.agent-shell/
 /.agents/
 /tasks/
+/docs/plans/
