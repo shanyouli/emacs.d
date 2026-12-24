@@ -15,8 +15,7 @@
 :header-args:emacs-lisp: :tangle no
 :end:
 
-拉取 doom-emacs 仓库的分支
-- emacs-version: *29.0.60*
+本节定义 Doom 模块开关；模块可用性以当前安装的 Doom 版本为准。
 #+name: init.el
 #+attr_html: :collapsed t
 #+begin_src emacs-lisp :tangle "init.el" :noweb no-export :comments no
@@ -178,7 +177,7 @@ vc                ; version-control and Emacs, sitting in a tree
 ;;shell             ; simple shell REPL for Emacs
 ;;term              ; basic terminal emulator for Emacs
 ;; vterm             ; the best terminal emulation in Emacs
-ghostel
+;;ghostel           ; Rexel is configured directly below instead
 #+end_src
 - 检测 :: 可以告诉我哪里不对，但我觉得我应该先好好背背单词或者看看 PEP8
   #+name: doom-checkers
@@ -3177,28 +3176,178 @@ consult-line 在文件过大时，很慢，使用 consult-rg 进行搜索, 参�
     :desc "Toggle Eshell popup" "e" #'aweshell-dedicated-toggle
     :desc "Toggle Eshell" "E" #'aweshell-toggle)))
 #+end_src
-*** ghostel
+*** rexel
 #+begin_quote
-一个基于 libghostty-vt 的终端模拟器模块
+基于 Ghostel 的 Rex 会话客户端
 #+end_quote
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! ghostel :built-in 'prefer)
+(package! rexel :recipe (:host github :repo "dakra/rexel" :files ("lisp/*.el")) :built-in 'prefer)
+(package! ghostel
+  :recipe (:host github :repo "dakra/ghostel")
+  :built-in 'prefer)
+
+(when (modulep! :editor evil +everywhere)
+  (package! evil-ghostel
+    :recipe (:host github :repo "dakra/ghostel"
+             :files ("extensions/evil-ghostel/*.el"))
+    :built-in 'prefer))
+(package! websocket :built-in 'prefer)
 #+end_src
 #+begin_src emacs-lisp
-(my-log 'info "config: ghostel")
+(my-log 'info "config: rexel")
+(defvar my/rexel-popup-project-label nil
+  "Project session whose new Rexel blocks should open as Doom popups.")
+(defvar my/rexel-popup-origin-window nil)
+(defvar my/rexel-popup-origin-buffer nil)
+
+(defun my/rexel--shell-environment (project-root)
+  "Build Rexel shell environment for PROJECT-ROOT and direnv handling."
+  (let ((direnv-variables
+         (when (getenv "DIRENV_FILE")
+           (mapcar (lambda (entry) (car (split-string entry "=")))
+                   (seq-filter (lambda (entry)
+                                 (string-match-p "\\`DIRENV_" entry))
+                               process-environment)))))
+    (append
+     (list (format "PROOT=%s" project-root))
+     direnv-variables
+     (seq-remove
+      (lambda (entry)
+        (let ((name (car (split-string entry "="))))
+          (or (equal name "PROOT")
+              (and (getenv "DIRENV_FILE")
+                   (string-prefix-p "DIRENV_" name)))))
+      rexel-environment))))
+
+(defun my/rexel--configure-project-root-and-display (arg display-fn)
+  "Run DISPLAY-FN with the shared project-root and Rexel shell setup."
+  (+my--configure-project-root-and-display
+   arg
+   (lambda ()
+     (let ((rexel-environment
+            (my/rexel--shell-environment (getenv "PROOT"))))
+       (funcall display-fn)))))
+
+(defun my/rexel-buffer-name-by-tab (tab)
+  "Name Rexel block TAB as a popup while opening its project terminal."
+  (if my/rexel-popup-project-label
+      (format "*doom:rexel-popup:%s:%s*"
+              my/rexel-popup-project-label tab)
+    (rexel-buffer-name-by-tab tab)))
+
+(use-package! rexel
+  :defer t
+  :bind-keymap ("C-c C-r" . rexel-prefix-map)
+  :custom
+  (rexel-default-session-function #'rexel-project-session-label)
+  (rexel-buffer-name-function #'my/rexel-buffer-name-by-tab)
+  :config
+  (add-to-list 'project-switch-commands '(rexel-project "Rexel") t))
+
+(use-package! rexel-project
+  :after rexel
+  :bind (:map project-prefix-map
+         ("r" . rexel-project)
+         ("R" . rexel-project-new)))
+
+(set-popup-rule! "^\\*doom:rexel-popup:"
+                 :vslot -5 :size 0.35 :select t :modeline nil :quit nil :ttl nil)
+
+(defun my/rexel--project-buffer (label)
+  "Return a Rexel block buffer for session LABEL, if one is attached."
+  (seq-find (lambda (buffer)
+              (equal (rexel-session-label buffer) label))
+            (rexel-block-buffers)))
+
+(defun my/rexel--show-project-popup (label &optional attempt)
+  "Show Rexel session LABEL in a persistent Doom-style popup."
+  (if-let* ((buffer (my/rexel--project-buffer label)))
+      (progn
+        (with-current-buffer buffer
+          (unless (string-prefix-p "*doom:rexel-popup:" (buffer-name))
+            (rename-buffer
+             (format "*doom:rexel-popup:%s:%s*"
+                     label (or rexel--block-name "terminal"))
+             t)))
+        (setq my/rexel-popup-project-label nil)
+        (let ((window
+               (display-buffer
+                buffer
+                '((display-buffer-in-side-window)
+                  (side . bottom)
+                  (slot . -5)
+                  (window-height . 0.35)
+                  (inhibit-same-window . t)))))
+          (set-window-parameter window 'my/rexel-popup-project label)
+          (set-window-dedicated-p window t)
+          (when (and (window-live-p my/rexel-popup-origin-window)
+                     (not (eq window my/rexel-popup-origin-window))
+                     (buffer-live-p my/rexel-popup-origin-buffer))
+            (set-window-buffer my/rexel-popup-origin-window
+                               my/rexel-popup-origin-buffer))
+          (select-window window)))
+    (if (< (or attempt 0) 40)
+        (run-at-time 0.1 nil #'my/rexel--show-project-popup label
+                     (1+ (or attempt 0)))
+      (setq my/rexel-popup-project-label nil))))
+
+(defun my/rexel-project-toggle (&optional arg)
+  "Toggle a persistent Rexel popup using Doom's shared project setup."
+  (interactive "P")
+  (my/rexel--configure-project-root-and-display
+   arg
+   (lambda ()
+     (let* ((project (project-current))
+            (label (or (and project (rexel-project-session-label))
+                       rexel-default-session))
+            (window (seq-find
+                     (lambda (candidate)
+                       (equal (window-parameter candidate 'my/rexel-popup-project)
+                              label))
+                     (window-list nil 'no-minibuf))))
+       (cond
+        ((window-live-p window)
+         (delete-window window))
+        ((equal my/rexel-popup-project-label label)
+         (message "Rexel project popup is still opening"))
+        (t
+         (setq my/rexel-popup-origin-window (selected-window)
+               my/rexel-popup-origin-buffer (window-buffer my/rexel-popup-origin-window))
+
+         (if-let* ((buffer (my/rexel--project-buffer label)))
+             (my/rexel--show-project-popup label)
+           (setq my/rexel-popup-project-label label)
+           (save-window-excursion
+             (if project
+                 (rexel-project arg)
+               (rexel arg)))
+           (run-at-time 0.1 nil #'my/rexel--show-project-popup label 0))))))))
+
+(defun my/rexel-here (&optional arg)
+  "Open Rexel in the current window using Doom's shared project setup."
+  (interactive "P")
+  (my/rexel--configure-project-root-and-display arg (lambda () (rexel arg))))
+
+(map! :leader
+      (:prefix "o"
+       :desc "Toggle Rexel project terminal" "t" #'my/rexel-project-toggle
+       :desc "Open Rexel here" "T" #'my/rexel-here))
+
+;; Rexel 的 block buffer 复用 Ghostel 的 terminal mode 和按键 API。
 (use-package! ghostel
   :defer t
   :functions ghostel-send-key
+  :hook (ghostel-mode . mode-line-invisible-mode)
+  :hook (ghostel-mode . doom-disable-line-numbers-h)
   :config
-  (defun my/ghostel-send-C-k-and-kill ()
-    "Send `C-k' to ghostel.
-Like normal Emacs `C-k'. kill to end of line and put content in kill-ring."
+  (add-to-list 'doom-real-buffer-modes 'ghostel-mode)
+  (defun my/rexel-send-C-k-and-kill ()
+    "Send `C-k' to the current Rexel block and copy the killed text."
     (interactive)
     (kill-ring-save (point) (line-end-position))
     (ghostel-send-key "k" "ctrl"))
-  (add-to-list 'project-switch-commands '(ghostel-project "Ghostel") t)
-  (add-to-list 'project-switch-commands '(ghostel-project-list-buffers "Ghostel buffers") t)
-  (add-to-list 'ghostel-eval-cmds '("magit-status-setup-buffer" magit-status-setup-buffer)))
+  (add-to-list 'ghostel-eval-cmds
+               '("magit-status-setup-buffer" magit-status-setup-buffer)))
 #+end_src
 *** eat
 在 macos 打开 eat 出现类似 不支持 eat-truecolor 的错误请执行 M+x ~eat-compile-terminfo~[fn:7]
@@ -3293,6 +3442,7 @@ If prefix ARG is non-nil, cd into `default-directory' instead of project root."
 #+end_src
 ** TODO 截图工具
 ** TODO gif 工具
+这两个标题是未实现功能的占位项，没有关联的配置代码块；保留它们仅用于记录待评估方向。
 
 ** 阅读工具
 *** DONE Ebook 管理工具
@@ -4405,6 +4555,7 @@ macos 中自动化的一门脚本语言
 #+end_src
 ** TODO python
 ** TODO nix
+这两项目前只是语言配置占位标题，尚无专属配置代码块；启用语言模块不代表对应编辑器配置已完成。
 ** ass-mode
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! ass-mode :recipe (:host github :repo "disbeliever/ass-mode"))
@@ -4479,6 +4630,8 @@ macos 中自动化的一门脚本语言
 #+end_src
 ** LSP
 *** lsp-bridge
+
+当前同时启用 Doom 的 Eglot 模块并声明 lsp-bridge 包，但没有在此处配置全局自动启用 lsp-bridge。自定义切换命令可在当前 buffer 中切换 lsp-bridge、Eglot 或 lsp-mode；实际可用后端由包是否加载和语言模块决定。切换失败会尝试恢复原后端。不要仅凭两者都已声明就推断同一 buffer 会自动启动两个后端；增加按语言默认映射前应先验证各 mode 的启动 hook。
 lsp 补全工具用来在一些场合取代 company， 一个最快的 lsp 服务工具
 #+begin_src emacs-lisp :tangle "packages.el"
 (package! lsp-bridge
@@ -5084,29 +5237,40 @@ Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖
       (advice-remove #'org-download-insert-link #'+org--dragndrop-then-display-inline-images-a)
       )
   (defun my/org-insert-clipboard-image (width)
-    "Crteate a time stamped unique-named file from the clipboard in the sub-directory
-(%filename.assets) as the org-buffer and insert a link to this file."
+    "Create a timestamped image file from the clipboard and insert its Org link."
     (interactive (list
                   (read-string "input image width, default is 800: "
                                nil nil "800")))
-
-    (let* (;; 设置存放图片的位置为当前 org 同名的.assets 下
-           (foldername (concat (file-name-base (buffer-file-name)) ".assets/"))
-           ;; 图片名称
-           (img-name (concat "img_" (format-time-string "%Y%m%d_%H%M%S") ".png"))
-           ;; 图片文件的相对路径
-           (relative-file-name (concat (file-name-base (buffer-name)) ".assets/" img-name)))
-
-      (unless (file-exists-p foldername)
-        (make-directory foldername t))
-      ;; 根据不同操作系统设置不同的命令行工具
-      (cond (IS-LINUX
-             (shell-command (concat "xclip -selection clipboard -t image/png -o > "
-                                    (shell-quote-argument relative-file-name))))
-            (IS-MAC
-             (shell-command (concat "pngpaste "
-                                    (shell-quote-argument relative-file-name)))))
-      ;; 给粘贴好的图片链接加上宽度属性，方便导出
+    (let* ((source-file (or (buffer-file-name)
+                            (user-error "保存 Org 文件后再插入剪贴板图片")))
+           (tool-name (cond (IS-LINUX "xclip") (IS-MAC "pngpaste")))
+           (tool (and tool-name (executable-find tool-name)))
+           (foldername (concat (file-name-base source-file) ".assets/"))
+           (img-name (concat (make-temp-name
+                              (concat "img_" (format-time-string "%Y%m%d_%H%M%S") "_"))
+                             ".png"))
+           (relative-file-name (concat (file-name-base source-file) ".assets/" img-name)))
+      (unless tool-name
+        (user-error "当前平台暂不支持剪贴板图片导入"))
+      (unless tool
+        (user-error "找不到剪贴板图片工具：%s" tool-name))
+      (make-directory foldername t)
+      (let ((status
+             (if IS-LINUX
+                 (shell-command
+                  (format "%s -selection clipboard -t image/png -o > %s"
+                          (shell-quote-argument tool)
+                          (shell-quote-argument relative-file-name)))
+               (shell-command
+                (format "%s %s"
+                        (shell-quote-argument tool)
+                        (shell-quote-argument relative-file-name))))))
+        (unless (and (integerp status)
+                     (zerop status)
+                     (file-exists-p relative-file-name)
+                     (> (file-attribute-size (file-attributes relative-file-name)) 0))
+          (user-error "%s 未能写入有效图片（退出码 %s）" tool-name status)))
+      ;; 图片成功写入后再插入 Org 属性和链接，避免失败时留下失效链接。
       (insert (concat "\n#+DOWNLOADED: screenshot @ "
                       (format-time-string "%Y-%m-%d %a %H:%M:%S" (current-time))
                       "\n#+CAPTION: \n#+ATTR_ORG: :width "
@@ -5119,13 +5283,12 @@ Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖
                       "#+ATTR_HTML: :width "
                       width
                       "\n[[file:" relative-file-name "]]\n"))
-      ;; 重新显示一下图片
       (org-redisplay-inline-images)))
   (map! "s-V" #'my/org-insert-clipboard-image))
 #+end_src
 
 ** TODO 加密块
-目前还不太了解，后续添加
+目前未启用：下面的 `org-crypt` 代码块显式设置 `:tangle no`，暂时仅作待评估参考。确认 GPG 密钥来源、加密/解密工作流及备份恢复方式后，再考虑启用。
 =org-crypt= 可以用 =GPG= 加密 Org Mode 的某些 heading，当然是带有 ~crypt~ 标签的。
 现在来设置一下。
 #+begin_src emacs-lisp :noweb-ref none :tangle no
@@ -5153,8 +5316,8 @@ Doom 官方默认，本文件无需任何回滚——这正是保留而不覆盖
 :cryptkey: 0x0123456789012345678901234567890123456789
 :end:
 #+end_example
-** TODO 从 Pandoc 导入
-（已废弃：包已安装但从未加载，见 ~tasks/01-config_org_bugfix_and_optimization.md~ 的 X8。）
+** 已废弃：从 Pandoc 导入
+本节仅保留历史背景，不含活动配置代码；如重新需要导入流程，应先按当前需求重新设计，不从本段推断支持状态。
 有时我不得不使用 Org-mode 文件，但幸运的是，Pandoc 提供了处理非 Org-mode 文件的
 方法。
 
