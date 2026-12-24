@@ -70,3 +70,6 @@
   (add-hook! 'doom-init-ui-hook :append
     (defun my-ligatures-init-h ()
       (add-hook 'after-change-major-mode-hook #'my-ligatures-init-buffer-h))))
+
+;;;###autoload
+(defun my-init-font () )
