@@ -589,12 +589,41 @@ path the new root of the generated path."
 #+begin_src emacs-lisp
 ;;;###autoload
 (defun my-project-ignored-p (project-root)
-  "Return non-nil if temporary file or a straight package or `/nix/store'."
+  "Return non-nil if PROJECT-ROOT should not be treated as a project."
   (unless (file-remote-p project-root)
-    (or (file-in-directory-p project-root temporary-file-directory)
-        (file-in-directory-p project-root doom-local-dir)
-        (file-in-directory-p project-root "/nix/store/"))))
+    (require 'cl-lib)
+    (let* ((root (file-name-as-directory
+                  (file-truename project-root)))
+           (root-parts
+            (split-string
+             (directory-file-name root)
+             "/" t))
+           (home-pi-parts
+            (split-string
+             (directory-file-name
+              (file-truename (expand-file-name "~/.pi")))
+             "/" t))
+           (home-pi-length (length home-pi-parts))
+           (under-home-pi-p
+            (and (>= (length root-parts) home-pi-length)
+                 (equal home-pi-parts
+                        (cl-subseq root-parts 0 home-pi-length))))
+           (relative-parts
+            (and under-home-pi-p
+                 (nthcdr home-pi-length root-parts)))
+           (has-pi-dir-p
+            (not (null (member ".pi" root-parts))))
+           (nested-pi-dir-p
+            (not (null (member ".pi" relative-parts)))))
+      (or (and has-pi-dir-p
+               (or (not under-home-pi-p)
+                   nested-pi-dir-p))
+          (file-in-directory-p root temporary-file-directory)
+          (file-in-directory-p root doom-local-dir)
+          (file-in-directory-p root "/nix/store/"))))
+
 #+end_src
+
 - lsp 切换
 #+begin_src emacs-lisp
 (defcustom my/lsp-default-backend 'eglot
