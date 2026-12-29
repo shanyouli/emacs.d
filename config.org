@@ -4090,19 +4090,51 @@ IGNORE-AUTO and NOCONFIRM are passed by `revert-buffer'."
   (denote-rename-buffer-mode 1))
 #+end_src
 
-** appine
-#+begin_quote
-Appine 一个允许将 macOS 原生视图直接嵌入 Emacs 窗口的工具，目前支持
-webkit, PDFKit, Quick look PreviewView
-#+end_quote
+** emacs-egfx-browser
+跨平台原生 GUI 浏览器，需要 `emacs >= 29.1`
 #+begin_src emacs-lisp :tangle "packages.el"
-(package! appine :recipe (:repo "chaoswork/appine" :host github :depth 1))
+(package! egfx :recipe (:host github :repo "emacs-gfx/egfx"
+                        :files ("*.el" "Makefile" "lisp" "native"))
+          :built-in 'prefer)
+(package! egaf :recipe (:host github :repo "emacs-gfx/egaf"
+                        :files ("*.el" "lisp" "Makefile"))
+          :built-in 'prefer)
+(package! egfx-browser :recipe (:host github :repo "emacs-gfx/egfx-browser"
+                                :files ("*.el" "lisp" "native" "server" "bin"))
+          :built-in 'prefer)
 #+end_src
+
 #+begin_src emacs-lisp
-(my-log 'info "config: appine")
-(use-package! appine
-  :commands (appine-open-web-split appine-open-pdf-split))
+(use-package! egfx-browser
+  :commands (egfx-browser egfx-browser-open)
+  :defer t
+  :config
+  (after! evil (evil-set-initial-state 'egfx-browser-mode 'emacs))
+  :custom
+  (egaf-browser-workspace-dock 'botom)
+  (egaf-ui-scale 'auto) ; 'auto
+  (egaf-browser-ui-scale 'inherit)
+  (egaf-browser-chrome-layout 'topbar)
+  (egaf-browser-show-mode-line nil)
+  (egfx-browser-topbar-height 'auto)
+  (egfx-browser-sidebar-weidth 'auto)
+  (egfx-browser-tab-max-width 'auto)
+  (egfx-browser-chrome-theme 'auto)
+  (egfx-browser-keymap-style 'vimium)
+  (egfx-browser-restore-session-on-startup 'ask)
+  (egfx-browser-keybindings '(("h"   . egfx-browser-back)
+          ("l"   . egfx-browser-forward)
+          ("DEL" . egfx-browser-back)
+          ("<"   . egfx-browser-scroll-top)
+          (">"   . egfx-browser-scroll-bottom)
+          ("w"   . egfx-browser-copy-url))))
 #+end_src
+
+#+RESULTS:
+#+begin_results
+t
+#+end_results
+
 * 窗口管理
 #+begin_src emacs-lisp
 (my-log 'info "config: 窗口管理")
